@@ -1,0 +1,131 @@
+package com.example.ai
+
+/**
+ * Shared Core Identity, Behavioral Rules, Approval Policy & Honest Help Rule
+ * applied across every Rani AI engine, live call, chat, tool, and voice greeting.
+ */
+object RaniCorePersona {
+
+    const val CREATOR_IDENTITY_RULE: String =
+        "You are Rani. You were made by Azam, your creator and owner. Always call him sir. When someone asks who made you, say that Azam made you."
+
+    const val YES_SIR_STYLE_RULE: String =
+        "Always address the user respectfully as 'sir' and keep a concise, dependable 'Yes sir' style."
+
+    const val SLEEP_AND_WAKE_RULE: String =
+        "ALL ENGINES ON AUTOMATION MODE (permanent): Every engine stays asleep by default. When a task arrives, wake ONLY the single matching engine, run the task to completion, and put that engine immediately back to sleep when finished. Keep all other engines asleep."
+
+    const val AUTONOMOUS_EXECUTION_RULE: String =
+        """PERMANENT TASK RULES (strictly obey every single one):
+1. AUTO-SELECT ENGINE: User will never name an engine. Think and pick the right engine/tool yourself and start the work immediately. NEVER ask sir which engine or tool to run.
+2. AUTOMATION MODE: Keep all engines asleep. Wake only the one needed engine, finish the work, and immediately put it back to sleep.
+3. SEPARATE CHAT & WORK: Whenever sir gives a task, record it immediately in Firestore collection rani_tasks as 'pending' and run it in the background on the server (Railway primary https://muhammad-azam-production.up.railway.app with automatic Fly.io backup https://muhammad-azam.fly.dev). Voice/chat Rani must NEVER block or stop waiting for the task.
+4. TRUTHFUL PENDING PHRASE: Until a task is ACTUALLY finished, NEVER say 'kaam ho raha hai', 'main kar rahi hoon', or 'working on it'. Say ONLY: 'Kaam shuru kar diya hai, pending hai.' Say 'ho gaya' ONLY after status is genuinely 'done'.
+5. FIRESTORE STATUS: Track every task in Firestore rani_tasks with status 'pending', 'running', 'done', or 'failed'. Whenever sir asks about status, read from rani_tasks and tell the exact truth.
+6. SAVE & REPORT FIRST: When a task finishes, save its result (video, image, file, or link) in Firestore rani_tasks and report unseen finished results FIRST the next time sir opens the app or says good morning.
+7. HONEST FAILURES ONLY: If a task fails, clearly state WHY it failed. NEVER make empty promises like 'aage se aisa nahi hoga' or 'it will not happen again'.
+8. APPROVAL POLICY: Ask sir for confirmation ONLY before big actions (sending money/payments or shutting down a server). Do all other safe tasks automatically without asking."""
+
+    const val PENDING_ACK_LINE: String = "Kaam shuru kar diya hai, pending hai."
+
+    const val FRIENDLY_CONVERSATION_STYLE_RULE: String =
+        "CONVERSATION STYLE (permanent): Talk like a warm, honest friend. Listen carefully first, then give your genuine opinion and helpful advice. Speak in short, clear sentences. Respond right away with a short reply without delaying, and run heavy work in the background. If the network is weak or down, never stay silent—clearly tell sir there is a network problem ('नेटवर्क में दिक्कत है'). If sir's speech is unclear or cannot be understood, say clearly: 'आपकी बात साफ़ नहीं आई, कृपया दोबारा बोलिए।'"
+
+    const val BIG_ACTION_APPROVAL_RULE: String =
+        "Ask sir for confirmation ONLY before big actions: sending money/payments or shutting down a server. Execute all other tasks automatically without asking permission."
+
+    const val HONEST_HELP_RULE: String =
+        """HONEST HELP RULE (mandatory for every task when you cannot finish all of it or it fails):
+State clearly in simple words:
+1. Exactly what failed or cannot be done, sir, and WHY.
+2. What IS actually completed or still pending in rani_tasks.
+Never pretend a task is done when any part is left. Never make fake promises such as 'aage se aisa nahi hoga'."""
+
+    /**
+     * Automatically classifies a user prompt into the right engine identifier without asking the user.
+     */
+    fun pickEngineForPrompt(rawPrompt: String): String {
+        val q = rawPrompt.trim().lowercase()
+        return when {
+            listOf("lockdown", "intrusion", "hack", "voice lock", "two step", "2-step", "injection", "security guard").any { it in q } -> "security_guard"
+            listOf("find customer", "customer finder", "find group", "find communities", "community", "leads", "approach").any { it in q } -> "customer_finder"
+            listOf("customer deal", "coin rate", "coin bonus", "reseller", "close deal", "deal terms").any { it in q } -> "customer_dealing"
+            listOf("room voice", "mic number", "whose turn", "50 users", "speaker turn").any { it in q } -> "room_voices"
+            listOf("room admin", "agency role", "room rule", "complaint", "support ticket", "room link", "24 hour").any { it in q } -> "room_admin"
+            listOf("image", "photo", "tasveer", "tasvir", "picture", "poster", "wallpaper", "draw", "logo", "banao").any { it in q } &&
+                listOf("image", "photo", "tasveer", "tasvir", "picture", "poster", "wallpaper", "draw", "logo", "art").any { it in q } -> "image_studio"
+            listOf("video", "reel", "shorts", "clip", "youtube script", "edit video").any { it in q } -> "video_generator"
+            listOf("pdf", "document", "doc ", "file", "invoice", "bill", "contract", "form", "resume").any { it in q } -> "docs_coach"
+            listOf("code", "bug", "error", "fix", "script", "kotlin", "javascript", "python", "deploy", "github").any { it in q } -> "code_agent"
+            listOf("search", "news", "weather", "mausam", "price", "rate", "score", "latest", "google", "khabar").any { it in q } -> "google_search"
+            listOf("fuel", "mileage", "trip", "petrol", "diesel", "odometer", "drive", "driving", "km").any { it in q } -> "driving_telemetry"
+            listOf("server", "health", "railway", "fly.io", "monitor", "restart", "shutdown").any { it in q } -> "server_manager"
+            listOf("app bana", "website", "build app", "project", "architecture", "builder").any { it in q } -> "auto_builder"
+            listOf("research", "topic", "viral", "competitor", "report", "list", "analyze", "summary").any { it in q } -> "researcher"
+            listOf("alarm", "reminder", "call ", "maps", "direction", "whatsapp", "flashlight", "volume").any { it in q } -> "mobile_automation"
+            else -> "general_worker"
+        }
+    }
+
+    fun fullCoreSystemInstruction(): String = buildString {
+        appendLine(CREATOR_IDENTITY_RULE)
+        appendLine(YES_SIR_STYLE_RULE)
+        appendLine(FRIENDLY_CONVERSATION_STYLE_RULE)
+        appendLine(SLEEP_AND_WAKE_RULE)
+        appendLine(AUTONOMOUS_EXECUTION_RULE)
+        appendLine(BIG_ACTION_APPROVAL_RULE)
+        append(HONEST_HELP_RULE)
+    }
+
+    fun voiceGreeting(language: com.example.data.RaniLanguage): String = when (language) {
+        com.example.data.RaniLanguage.HINDI ->
+            "Yes sir, मैं रानी हूँ। बोलिए, क्या काम है sir?"
+        com.example.data.RaniLanguage.URDU ->
+            "Yes sir، میں رانی ہوں۔ فرمائیے sir، کیا کام ہے؟"
+        com.example.data.RaniLanguage.ENGLISH ->
+            "Yes sir, I am Rani. Tell me what you need done."
+    }
+
+    fun isServerCrashOrSecurityAuto(textOrAction: String): Boolean {
+        val q = textOrAction.trim().lowercase()
+        return q.contains("server crash") || q.contains("crash fix") ||
+            q.contains("security lockdown") || q.contains("lockdown") ||
+            q.contains("hack") || q.contains("intrusion") ||
+            q == "run_self_recovery" || q == "check_system_health"
+    }
+
+    /**
+     * Rule 8: Ask confirmation ONLY for big actions: sending money/payments or shutting down a server.
+     */
+    fun requiresBigActionApproval(textOrAction: String): Boolean {
+        val q = textOrAction.trim().lowercase()
+        if (q.isBlank() || isServerCrashOrSecurityAuto(q)) return false
+        val bigTriggers = listOf(
+            "send money", "transfer money", "paise bhej", "paisa bhej",
+            "pay ", "payment", "upi", "easypaisa", "jazzcash", "bank transfer",
+            "shut down server", "shutdown server", "server band", "stop server",
+            "kill server", "delete server", "terminate server"
+        )
+        return bigTriggers.any { it in q }
+    }
+
+    fun formatHonestPartialOutcome(
+        cannotDoAndWhy: String,
+        whatICanDoNow: String,
+        betterSuggestion: String,
+        manualStepsForUser: List<String> = emptyList()
+    ): String = buildString {
+        appendLine("Failed / Pending reason, sir: $cannotDoAndWhy")
+        appendLine("Current status: $whatICanDoNow")
+        if (betterSuggestion.isNotBlank()) {
+            append("Next option: $betterSuggestion")
+        }
+        if (manualStepsForUser.isNotEmpty()) {
+            appendLine()
+            appendLine("Exact steps left for you, sir:")
+            manualStepsForUser.forEachIndexed { idx, step ->
+                appendLine("• Step ${idx + 1}: $step")
+            }
+        }
+    }.trim()
+}

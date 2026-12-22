@@ -1,0 +1,749 @@
+package com.example.network
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URI
+import java.net.URL
+import java.nio.charset.StandardCharsets
+
+/**
+ * Typed HTTP client for the Rani AI Fly.io backend (https://muhammad-azam.fly.dev).
+ *
+ * Security notes:
+ * - HTTPS-only URLs (rejects http://, javascript:, data:, file:, loopback, link-local, private IPs).
+ * - Never logs raw OTP codes, JWT tokens, or refresh tokens.
+ * - Never fabricates mock/fake tokens on network error or non-2xx responses.
+ */
+object RaniFlyBackendClient {
+    const val DEFAULT_BACKEND_BASE_URL = "https://muhammad-azam-production.up.railway.app"
+    const val DEFAULT_SECONDARY_BACKEND_BASE_URL = "https://muhammad-azam.fly.dev"
+    const val MIN_TIMEOUT_MS = 2_000
+    const val MAX_TIMEOUT_MS = 30_000
+    const val DEFAULT_TIMEOUT_MS = 8_000
+
+    private const val PATH_OTP_SEND = "/api/auth/otp/send"
+    private const val PATH_OTP_VERIFY = "/api/auth/otp/verify"
+    private const val PATH_SESSION_REFRESH = "/api/auth/session/refresh"
+    private const val PATH_SESSION_VERIFY = "/api/auth/session/verify"
+    private const val PATH_LOGOUT = "/api/auth/logout"
+    private const val PATH_HEALTH = "/api/health"
+    private const val PATH_SERVER_CONFIG = "/api/server/config"
+    private const val PATH_ENGINES_STATUS = "/api/engines/status"
+    private const val PATH_ENGINES_RUN = "/api/engines/run"
+    private const val PATH_MONITOR_TEST = "/api/monitor/test"
+    private const val PATH_ACTIONS_APPROVE = "/api/actions/approve"
+
+    const val DEFAULT_FAILOVER_TIMEOUT_MS = 4_800
+
+    sealed interface BackendApiResult<out T> {
+        data class Success<T>(
+            val data: T,
+            val httpCode: Int,
+            val latencyMs: Long
+        ) : BackendApiResult<T>
+
+        data class Failure(
+            val message: String,
+            val httpCode: Int = 0,
+            val latencyMs: Long = 0L,
+            val isNetworkOrTimeout: Boolean = false
+        ) : BackendApiResult<Nothing>
+    }
+
+    data class BackendOtpSendResponse(
+        val success: Boolean,
+        val message: String,
+        val channel: String,
+        val expiresInSeconds: Int = 300
+    )
+
+    data class BackendAuthTokenResponse(
+        val jwtToken: String,
+        val refreshToken: String,
+        val uid: String,
+        val identifier: String,
+        val displayName: String,
+        val provider: String,
+        val expiresAtEpochMs: Long,
+        val isOnboardingComplete: Boolean = true,
+        val skipExtraScreens: Boolean = true
+    )
+
+    data class BackendHealthResponse(
+        val healthy: Boolean,
+        val status: String,
+        val version: String,
+        val serverTime: String,
+        val httpCode: Int,
+        val latencyMs: Long,
+        val serverRole: String = "primary",
+        val freeUsageRemainingPct: Double = 100.0,
+        val quotaExhausted: Boolean = false,
+        val secondaryConfigured: Boolean = false,
+        val serverMonitorState: String = "sleeping",
+        val sleepingEnginesCount: Int = 20
+    )
+
+    data class BackendServerConfig(
+        val activeTextModel: String = "",
+        val activeLiveModel: String = "",
+        val requestTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
+        val autoHealthCheckEnabled: Boolean = true,
+        val autoFailoverEnabled: Boolean = true,
+        val secondaryBaseUrl: String = "",
+        val notes: String = ""
+    )
+
+    data class BackendEngineRunResponse(
+        val ok: Boolean,
+        val requiresApproval: Boolean,
+        val approvalId: String = "",
+        val approvalActionType: String = "",
+        val approvalReason: String = "",
+        val engineUsed: String = "master_controller",
+        val engineStateAfter: String = "sleeping",
+        val answerText: String = "",
+        val servedByBaseUrl: String = "",
+        val usedFailover: Boolean = false
+    )
+
+    /**
+     * Builds the ordered list of HTTPS base URLs to attempt, starting with the preferred server
+     * and falling back to the alternate server (and automatically back again if the alternate fails).
+     */
+    fun buildFailoverOrder(
+        primaryBaseUrl: String,
+        secondaryBaseUrl: String,
+        preferSecondary: Boolean
+    ): List<String> {
+        val primary = validateHttpsBaseUrl(primaryBaseUrl)
+        val secondary = validateHttpsBaseUrl(secondaryBaseUrl)
+        return if (preferSecondary) {
+            listOfNotNull(secondary, primary).distinct()
+        } else {
+            listOfNotNull(primary, secondary).distinct()
+        }
+    }
+
+    fun shouldFailoverOnFailure(failure: BackendApiResult.Failure): Boolean {
+        return failure.isNetworkOrTimeout ||
+            failure.httpCode == 402 ||
+            failure.httpCode == 404 ||
+            failure.httpCode == 405 ||
+            failure.httpCode == 429 ||
+            failure.httpCode == 502 ||
+            failure.httpCode == 503 ||
+            failure.httpCode == 504
+    }
+
+    /**
+     * Validates that a custom or default backend base URL is strictly HTTPS, has a valid public
+     * host, and carries no user-info/query/fragment injection.
+     *
+     * @return Normalized base URL without trailing slash, or null if invalid/unsafe.
+     */
+    fun validateHttpsBaseUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return null
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https") return null
+        if (!uri.rawUserInfo.isNullOrBlank()) return null
+        if (!uri.rawQuery.isNullOrBlank() || !uri.rawFragment.isNullOrBlank()) return null
+
+        val host = uri.host?.lowercase()?.trim() ?: return null
+        if (host.isEmpty() || host.length > 253) return null
+        if (isBlockedHostLiteral(host)) return null
+
+        val port = uri.port
+        if (port != -1 && (port !in 1..65535)) return null
+
+        val portSegment = if (port != -1 && port != 443) ":$port" else ""
+        val path = uri.rawPath.orEmpty().trimEnd('/')
+        return "https://$host$portSegment$path"
+    }
+
+    fun clampTimeoutMs(rawTimeoutMs: Int): Int = rawTimeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+
+    /**
+     * Rejects localhost, loopback, link-local, wildcard, and RFC1918 private IPv4/IPv6 literals
+     * to prevent SSRF if a user edits the backend URL in Server Management Control.
+     */
+    internal fun isBlockedHostLiteral(host: String): Boolean {
+        val normalized = host.removePrefix("[").removeSuffix("]").lowercase()
+        if (normalized == "localhost" ||
+            normalized.endsWith(".localhost") ||
+            normalized.endsWith(".local") ||
+            normalized == "0.0.0.0" ||
+            normalized == "::1" ||
+            normalized == "::" ||
+            normalized.startsWith("fe80:") ||
+            normalized.startsWith("fc") ||
+            normalized.startsWith("fd")
+        ) {
+            return true
+        }
+        val ipv4Match = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(normalized)
+        if (ipv4Match != null) {
+            val a = ipv4Match.groupValues[1].toIntOrNull() ?: return true
+            val b = ipv4Match.groupValues[2].toIntOrNull() ?: return true
+            val c = ipv4Match.groupValues[3].toIntOrNull() ?: return true
+            val d = ipv4Match.groupValues[4].toIntOrNull() ?: return true
+            if (a > 255 || b > 255 || c > 255 || d > 255) return true
+            if (a == 0 || a == 10 || a == 127) return true
+            if (a == 169 && b == 254) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 192 && b == 168) return true
+            if (a == 100 && b in 64..127) return true
+        }
+        return false
+    }
+
+    /**
+     * Additional DNS-resolution guard run off the main thread right before opening a socket.
+     */
+    private fun isResolvedHostSafe(host: String): Boolean {
+        if (isBlockedHostLiteral(host)) return false
+        return try {
+            val addresses = InetAddress.getAllByName(host)
+            addresses.all { addr ->
+                !addr.isLoopbackAddress &&
+                    !addr.isAnyLocalAddress &&
+                    !addr.isLinkLocalAddress &&
+                    !addr.isSiteLocalAddress &&
+                    !addr.isMulticastAddress
+            }
+        } catch (_: Exception) {
+            // Allow network request itself to report DNS/offline error cleanly.
+            true
+        }
+    }
+
+    suspend fun sendOtp(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        identifier: String,
+        channel: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendOtpSendResponse> {
+        val cleanId = identifier.trim()
+        if (cleanId.isEmpty()) {
+            return BackendApiResult.Failure("Please enter a valid +92 mobile number or email address.")
+        }
+        val cleanChannel = if (channel.equals("email", ignoreCase = true)) "email" else "sms"
+        val payload = JSONObject().apply {
+            put("identifier", cleanId)
+            put("channel", cleanChannel)
+            if (cleanChannel == "sms") put("phone", cleanId) else put("email", cleanId)
+        }
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_OTP_SEND, payload, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val json = resp.data
+                val ok = json.optBoolean("success", true)
+                val msg = json.optString("message").ifBlank {
+                    if (cleanChannel == "sms") "OTP requested from backend." else "Email OTP requested from backend."
+                }
+                val expiresIn = json.optInt("expiresInSeconds", json.optInt("expires_in", 300)).coerceAtLeast(30)
+                if (!ok) {
+                    BackendApiResult.Failure(msg, resp.httpCode, resp.latencyMs)
+                } else {
+                    BackendApiResult.Success(
+                        data = BackendOtpSendResponse(
+                            success = true,
+                            message = msg,
+                            channel = cleanChannel,
+                            expiresInSeconds = expiresIn
+                        ),
+                        httpCode = resp.httpCode,
+                        latencyMs = resp.latencyMs
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun verifyOtp(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        identifier: String,
+        otpCode: String,
+        channel: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendAuthTokenResponse> {
+        val cleanId = identifier.trim()
+        val cleanCode = otpCode.filter { it.isDigit() }
+        if (cleanId.isEmpty()) {
+            return BackendApiResult.Failure("Missing mobile number or email address.")
+        }
+        if (cleanCode.length != 6) {
+            return BackendApiResult.Failure("Please enter the 6-digit OTP code.")
+        }
+        val cleanChannel = if (channel.equals("email", ignoreCase = true)) "email" else "sms"
+        val payload = JSONObject().apply {
+            put("identifier", cleanId)
+            put("otp", cleanCode)
+            put("code", cleanCode)
+            put("channel", cleanChannel)
+            if (cleanChannel == "sms") put("phone", cleanId) else put("email", cleanId)
+        }
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_OTP_VERIFY, payload, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val parsed = parseAuthTokenResponse(
+                    json = resp.data,
+                    fallbackIdentifier = cleanId,
+                    fallbackProvider = if (cleanChannel == "sms") "backend_phone_otp" else "backend_email_otp"
+                )
+                if (parsed == null) {
+                    BackendApiResult.Failure(
+                        message = "Backend responded without a valid session token.",
+                        httpCode = resp.httpCode,
+                        latencyMs = resp.latencyMs
+                    )
+                } else {
+                    BackendApiResult.Success(parsed, resp.httpCode, resp.latencyMs)
+                }
+            }
+        }
+    }
+
+    suspend fun refreshSession(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        refreshToken: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendAuthTokenResponse> {
+        val cleanRefresh = refreshToken.trim()
+        if (cleanRefresh.isEmpty()) {
+            return BackendApiResult.Failure("Missing refresh token.")
+        }
+        val payload = JSONObject().apply {
+            put("refreshToken", cleanRefresh)
+            put("refresh_token", cleanRefresh)
+        }
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_SESSION_REFRESH, payload, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val parsed = parseAuthTokenResponse(
+                    json = resp.data,
+                    fallbackIdentifier = "",
+                    fallbackProvider = "backend_session_refresh"
+                )
+                if (parsed == null) {
+                    BackendApiResult.Failure(
+                        message = "Refresh response did not contain a valid session token.",
+                        httpCode = resp.httpCode,
+                        latencyMs = resp.latencyMs
+                    )
+                } else {
+                    BackendApiResult.Success(parsed, resp.httpCode, resp.latencyMs)
+                }
+            }
+        }
+    }
+
+    suspend fun verifySession(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        jwtToken: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<Boolean> {
+        val cleanToken = jwtToken.trim()
+        if (cleanToken.isEmpty()) {
+            return BackendApiResult.Failure("No active session token to verify.")
+        }
+        return when (val resp = executeJsonRequest("GET", baseUrl, PATH_SESSION_VERIFY, null, cleanToken, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val valid = resp.data.optBoolean("valid", resp.data.optBoolean("authenticated", true))
+                BackendApiResult.Success(valid, resp.httpCode, resp.latencyMs)
+            }
+        }
+    }
+
+    suspend fun logout(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        jwtToken: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<Boolean> {
+        val cleanToken = jwtToken.trim()
+        if (cleanToken.isEmpty()) return BackendApiResult.Success(true, 200, 0L)
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_LOGOUT, JSONObject(), cleanToken, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> BackendApiResult.Success(true, resp.httpCode, resp.latencyMs)
+        }
+    }
+
+    suspend fun checkHealth(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<BackendHealthResponse> {
+        return when (val resp = executeJsonRequest("GET", baseUrl, PATH_HEALTH, null, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val json = resp.data
+                val statusText = json.optString("status").ifBlank { "ok" }
+                val quotaExhausted = json.optBoolean("quotaExhausted", statusText.equals("quota_exhausted", true))
+                val healthy = !quotaExhausted && json.optBoolean("ok", statusText.equals("ok", true) || statusText.equals("healthy", true))
+                val version = json.optString("version").ifBlank { json.optString("appVersion", "") }
+                val serverTime = json.optString("timestamp").ifBlank { json.optString("time", "") }
+                BackendApiResult.Success(
+                    data = BackendHealthResponse(
+                        healthy = healthy,
+                        status = statusText,
+                        version = version,
+                        serverTime = serverTime,
+                        httpCode = resp.httpCode,
+                        latencyMs = resp.latencyMs,
+                        serverRole = json.optString("serverRole", "primary"),
+                        freeUsageRemainingPct = json.optDouble("freeUsageRemainingPct", 100.0),
+                        quotaExhausted = quotaExhausted,
+                        secondaryConfigured = json.optBoolean("secondaryConfigured", false),
+                        serverMonitorState = json.optString("serverMonitorState", "sleeping"),
+                        sleepingEnginesCount = json.optInt("sleepingEnginesCount", 20)
+                    ),
+                    httpCode = resp.httpCode,
+                    latencyMs = resp.latencyMs
+                )
+            }
+        }
+    }
+
+    suspend fun runEngineTaskWithFailover(
+        primaryBaseUrl: String,
+        secondaryBaseUrl: String,
+        preferSecondary: Boolean,
+        engine: String,
+        prompt: String,
+        actionType: String = "",
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<BackendEngineRunResponse> {
+        val candidates = buildFailoverOrder(primaryBaseUrl, secondaryBaseUrl, preferSecondary)
+        if (candidates.isEmpty()) {
+            return BackendApiResult.Failure("No valid HTTPS server URL configured.")
+        }
+        val payload = JSONObject().apply {
+            if (engine.isNotBlank()) put("engine", engine)
+            put("prompt", prompt)
+            if (actionType.isNotBlank()) put("actionType", actionType)
+        }
+        var lastFailure: BackendApiResult.Failure = BackendApiResult.Failure("No server responded.")
+        candidates.forEachIndexed { idx, base ->
+            val path = if (engine.equals("server_monitor", ignoreCase = true) && actionType.isBlank()) {
+                PATH_MONITOR_TEST
+            } else {
+                PATH_ENGINES_RUN
+            }
+            when (val resp = executeJsonRequest("POST", base, path, payload, null, timeoutMs)) {
+                is BackendApiResult.Success -> {
+                    val json = resp.data
+                    val apprObj = json.optJSONObject("approval")
+                    return BackendApiResult.Success(
+                        data = BackendEngineRunResponse(
+                            ok = json.optBoolean("ok", true),
+                            requiresApproval = json.optBoolean("requiresApproval", false),
+                            approvalId = apprObj?.optString("id").orEmpty(),
+                            approvalActionType = apprObj?.optString("actionType").orEmpty(),
+                            approvalReason = apprObj?.optString("reason").orEmpty(),
+                            engineUsed = json.optString("engineUsed", engine.ifBlank { "master_controller" }),
+                            engineStateAfter = json.optString("engineStateAfter", "sleeping"),
+                            answerText = json.optString("answerText", "Yes sir, task completed."),
+                            servedByBaseUrl = base,
+                            usedFailover = idx > 0
+                        ),
+                        httpCode = resp.httpCode,
+                        latencyMs = resp.latencyMs
+                    )
+                }
+                is BackendApiResult.Failure -> {
+                    lastFailure = resp
+                    if (!shouldFailoverOnFailure(resp)) {
+                        return resp
+                    }
+                }
+            }
+        }
+        return lastFailure
+    }
+
+    suspend fun approvePendingAction(
+        baseUrl: String,
+        approvalId: String,
+        confirmed: Boolean,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<String> {
+        val payload = JSONObject().apply {
+            put("approvalId", approvalId)
+            put("confirmed", confirmed)
+        }
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_ACTIONS_APPROVE, payload, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val msg = resp.data.optString("answerText").ifBlank {
+                    if (confirmed) "Yes sir, action confirmed." else "Yes sir, action cancelled."
+                }
+                BackendApiResult.Success(msg, resp.httpCode, resp.latencyMs)
+            }
+        }
+    }
+
+    suspend fun fetchServerConfig(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        jwtToken: String?,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendServerConfig> {
+        return when (val resp = executeJsonRequest("GET", baseUrl, PATH_SERVER_CONFIG, null, jwtToken, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val json = resp.data
+                val configObj = json.optJSONObject("config") ?: json
+                BackendApiResult.Success(
+                    data = BackendServerConfig(
+                        activeTextModel = configObj.optString("activeTextModel", ""),
+                        activeLiveModel = configObj.optString("activeLiveModel", ""),
+                        requestTimeoutMs = clampTimeoutMs(
+                            configObj.optInt("requestTimeoutMs", DEFAULT_TIMEOUT_MS)
+                        ),
+                        autoHealthCheckEnabled = configObj.optBoolean("autoHealthCheckEnabled", true),
+                        autoFailoverEnabled = configObj.optBoolean("autoFailoverEnabled", true),
+                        secondaryBaseUrl = configObj.optString("secondaryBaseUrl", ""),
+                        notes = configObj.optString("notes", "")
+                    ),
+                    httpCode = resp.httpCode,
+                    latencyMs = resp.latencyMs
+                )
+            }
+        }
+    }
+
+    suspend fun updateServerConfig(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        jwtToken: String?,
+        config: BackendServerConfig,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendServerConfig> {
+        val payload = JSONObject().apply {
+            put("activeTextModel", config.activeTextModel)
+            put("activeLiveModel", config.activeLiveModel)
+            put("requestTimeoutMs", clampTimeoutMs(config.requestTimeoutMs))
+            put("autoHealthCheckEnabled", config.autoHealthCheckEnabled)
+            put("autoFailoverEnabled", config.autoFailoverEnabled)
+            if (config.secondaryBaseUrl.isNotBlank()) {
+                val validSec = validateHttpsBaseUrl(config.secondaryBaseUrl)
+                if (validSec != null) put("secondaryBaseUrl", validSec)
+            }
+            if (config.notes.isNotBlank()) put("notes", config.notes.take(300))
+        }
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_SERVER_CONFIG, payload, jwtToken, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val json = resp.data
+                val configObj = json.optJSONObject("config") ?: json
+                BackendApiResult.Success(
+                    data = BackendServerConfig(
+                        activeTextModel = configObj.optString("activeTextModel", config.activeTextModel),
+                        activeLiveModel = configObj.optString("activeLiveModel", config.activeLiveModel),
+                        requestTimeoutMs = clampTimeoutMs(
+                            configObj.optInt("requestTimeoutMs", config.requestTimeoutMs)
+                        ),
+                        autoHealthCheckEnabled = configObj.optBoolean(
+                            "autoHealthCheckEnabled",
+                            config.autoHealthCheckEnabled
+                        ),
+                        autoFailoverEnabled = configObj.optBoolean("autoFailoverEnabled", config.autoFailoverEnabled),
+                        secondaryBaseUrl = configObj.optString("secondaryBaseUrl", config.secondaryBaseUrl),
+                        notes = configObj.optString("notes", config.notes)
+                    ),
+                    httpCode = resp.httpCode,
+                    latencyMs = resp.latencyMs
+                )
+            }
+        }
+    }
+
+    /**
+     * Exposed as internal so Robolectric unit tests can verify JSON token parsing directly.
+     */
+    internal fun parseAuthTokenResponse(
+        json: JSONObject,
+        fallbackIdentifier: String,
+        fallbackProvider: String
+    ): BackendAuthTokenResponse? {
+        val nested = json.optJSONObject("session") ?: json.optJSONObject("data")
+        val jwt = firstNonBlank(
+            json.optString("jwtToken"),
+            json.optString("accessToken"),
+            json.optString("access_token"),
+            json.optString("token"),
+            nested?.optString("jwtToken"),
+            nested?.optString("accessToken"),
+            nested?.optString("token")
+        )
+        if (jwt.isBlank()) return null
+
+        val refresh = firstNonBlank(
+            json.optString("refreshToken"),
+            json.optString("refresh_token"),
+            nested?.optString("refreshToken"),
+            nested?.optString("refresh_token")
+        )
+
+        val userObj = json.optJSONObject("user") ?: nested?.optJSONObject("user")
+        val identifier = firstNonBlank(
+            userObj?.optString("identifier"),
+            userObj?.optString("email"),
+            userObj?.optString("phone"),
+            json.optString("identifier"),
+            fallbackIdentifier
+        )
+        val uid = firstNonBlank(
+            userObj?.optString("uid"),
+            userObj?.optString("id"),
+            json.optString("uid"),
+            if (identifier.isNotBlank()) "usr_${identifier.hashCode().toUInt()}" else ""
+        )
+        val displayName = firstNonBlank(
+            userObj?.optString("displayName"),
+            userObj?.optString("name"),
+            json.optString("displayName"),
+            identifier.substringBefore("@").ifBlank { "Azam Sir" }
+        )
+        val provider = firstNonBlank(
+            json.optString("provider"),
+            fallbackProvider
+        )
+        val expiresInSec = json.optLong("expiresInSeconds", json.optLong("expires_in", 3_600L)).coerceAtLeast(60L)
+        val expiresAt = json.optLong("expiresAtEpochMs", 0L).takeIf { it > System.currentTimeMillis() }
+            ?: (System.currentTimeMillis() + expiresInSec * 1_000L)
+
+        return BackendAuthTokenResponse(
+            jwtToken = jwt,
+            refreshToken = refresh,
+            uid = uid.ifBlank { "usr_azam" },
+            identifier = identifier,
+            displayName = displayName,
+            provider = provider,
+            expiresAtEpochMs = expiresAt,
+            isOnboardingComplete = json.optBoolean("isOnboardingComplete", true),
+            skipExtraScreens = json.optBoolean("skipExtraScreens", true)
+        )
+    }
+
+    private fun firstNonBlank(vararg values: String?): String =
+        values.firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+
+    private suspend fun executeJsonRequest(
+        method: String,
+        rawBaseUrl: String,
+        path: String,
+        body: JSONObject?,
+        bearerToken: String?,
+        timeoutMs: Int
+    ): BackendApiResult<JSONObject> = withContext(Dispatchers.IO) {
+        val validBase = validateHttpsBaseUrl(rawBaseUrl)
+            ?: return@withContext BackendApiResult.Failure("Invalid backend URL. Use a public https:// address.")
+        val safeTimeout = clampTimeoutMs(timeoutMs)
+        val fullUrl = "$validBase$path"
+        val started = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL(fullUrl)
+            if (!isResolvedHostSafe(url.host)) {
+                return@withContext BackendApiResult.Failure("Blocked private or loopback backend host.")
+            }
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = safeTimeout
+                readTimeout = safeTimeout
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-Rani-Client", "android")
+                if (!bearerToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+                }
+                if (body != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    val bytes = body.toString().toByteArray(StandardCharsets.UTF_8)
+                    setFixedLengthStreamingMode(bytes.size)
+                    outputStream.use { it.write(bytes) }
+                }
+            }
+            val code = conn.responseCode
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
+            val rawText = stream?.use { readBounded(it, maxChars = 64 * 1024) }.orEmpty()
+            val json = try {
+                if (rawText.trim().startsWith("{")) JSONObject(rawText) else JSONObject()
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            if (code in 200..299) {
+                BackendApiResult.Success(json, code, latency)
+            } else {
+                val errMsg = firstNonBlank(
+                    json.optString("error"),
+                    json.optString("message"),
+                    "Backend returned HTTP $code"
+                )
+                BackendApiResult.Failure(
+                    message = errMsg,
+                    httpCode = code,
+                    latencyMs = latency,
+                    isNetworkOrTimeout = false
+                )
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            BackendApiResult.Failure(
+                message = "Backend timed out after ${safeTimeout / 1000}s ($validBase).",
+                httpCode = 0,
+                latencyMs = latency,
+                isNetworkOrTimeout = true
+            )
+        } catch (e: java.io.IOException) {
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            BackendApiResult.Failure(
+                message = "Backend unreachable (${e.javaClass.simpleName}).",
+                httpCode = 0,
+                latencyMs = latency,
+                isNetworkOrTimeout = true
+            )
+        } catch (e: Exception) {
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            BackendApiResult.Failure(
+                message = e.localizedMessage?.take(140) ?: "Backend request failed.",
+                httpCode = 0,
+                latencyMs = latency,
+                isNetworkOrTimeout = true
+            )
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+                // Ignore disconnect error.
+            }
+        }
+    }
+
+    private fun readBounded(stream: InputStream, maxChars: Int): String {
+        val sb = StringBuilder()
+        BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+            val buf = CharArray(2048)
+            while (sb.length < maxChars) {
+                val n = reader.read(buf, 0, minOf(buf.size, maxChars - sb.length))
+                if (n <= 0) break
+                sb.append(buf, 0, n)
+            }
+        }
+        return sb.toString()
+    }
+}

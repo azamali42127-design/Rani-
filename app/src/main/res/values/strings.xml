@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Rani AI</string>
+    <string name="notification_listener_label">Rani AI WhatsApp Reader</string>
+    <string name="drive_channel_name">Rani AI Drive Mode</string>
+    <string name="drive_channel_desc">Keeps Rani AI voice assistant active while driving</string>
+    <string name="screen_share_channel_name">Rani AI Screen Share</string>
+    <string name="screen_share_channel_desc">Captures shared screen frames during Rani AI Live Call</string>
+
+    <string name="nav_voice">Rani</string>
+    <string name="nav_images">Images</string>
+    <string name="nav_docs">Docs</string>
+    <string name="nav_agents">Engines</string>
+    <string name="nav_tools">Tools</string>
+
+    <string name="mic_tap_to_speak">Tap to Speak</string>
+    <string name="mic_listening">Listening… Speak naturally</string>
+    <string name="mic_thinking">Rani is thinking…</string>
+    <string name="mic_speaking">Rani is speaking…</string>
+    <string name="drive_mode_on">Drive On</string>
+    <string name="drive_mode_off">Drive</string>
+
+    <string name="permissions_title">Grant Permissions to Rani AI</string>
+    <string name="permissions_subtitle">These permissions are needed for voice, calls, camera, navigation, and drive mode.</string>
+    <string name="permissions_grant_all">Grant All Permissions</string>
+    <string name="permissions_later">Later</string>
+</resources>

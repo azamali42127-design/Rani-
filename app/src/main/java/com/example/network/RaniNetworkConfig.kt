@@ -1,0 +1,258 @@
+package com.example.network
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.util.Log
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlin.math.min
+
+private const val TAG = "RaniNetworkConfig"
+
+/**
+ * Network & Live Streaming reconnection configuration for RANI AI.
+ * Handles WebSocket disconnections, Wi-Fi/5G handoffs, and server GoAway notices automatically.
+ */
+data class LiveNetworkConfig(
+    val primaryLiveModel: String = "gemini-4-live-preview",
+    val fallbackLiveModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    val secondaryLegacyLiveModel: String = "gemini-3.1-flash-live-preview",
+    val liveTranslateModel: String = "gemini-4-live-translate-preview",
+    val liveTranslateFallbackModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    val initialBackoffMs: Long = 1_000L,
+    val maxBackoffMs: Long = 15_000L,
+    val backoffMultiplier: Double = 2.0,
+    val maxConsecutiveRetriesBeforeFallback: Int = 3,
+    val enableSessionResumption: Boolean = true,
+    val audioInputSampleRateHz: Int = 16_000,
+    val audioOutputSampleRateHz: Int = 24_000,
+    val videoFrameIntervalMs: Long = 1_000L
+) {
+    fun computeBackoffDelayMs(attempt: Int): Long {
+        val safeAttempt = attempt.coerceIn(0, 8)
+        var computed = initialBackoffMs.toDouble()
+        repeat(safeAttempt) {
+            computed *= backoffMultiplier
+        }
+        return min(computed.toLong(), maxBackoffMs)
+    }
+
+    fun resolveSessionModel(
+        primaryOverride: String,
+        fallbackOverride: String,
+        liveTranslateActive: Boolean,
+        useFallback: Boolean
+    ): String {
+        return if (useFallback) {
+            if (liveTranslateActive) {
+                fallbackOverride.ifBlank { liveTranslateFallbackModel }
+            } else {
+                fallbackOverride.ifBlank { fallbackLiveModel }
+            }
+        } else if (liveTranslateActive) {
+            liveTranslateModel
+        } else {
+            primaryOverride.ifBlank { primaryLiveModel }
+        }
+    }
+
+    fun isModelUnavailableOrQuotaError(errorMessage: String?, isQuotaError: Boolean): Boolean {
+        if (isQuotaError) return true
+        val lower = errorMessage.orEmpty().lowercase()
+        return listOf(
+            "not found",
+            "404",
+            "unsupported",
+            "not supported",
+            "unavailable",
+            "model",
+            "quota",
+            "resource_exhausted",
+            "429",
+            "permission",
+            "unknown model",
+            "invalid argument"
+        ).any { it in lower }
+    }
+}
+
+data class NetworkReconnectEvent(
+    val timestampMs: Long,
+    val eventType: String,
+    val transport: String,
+    val detail: String
+)
+
+class RaniNetworkMonitor(context: Context) {
+    private val connectivityManager =
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private val _isConnected = MutableStateFlow(checkCurrentConnectivity())
+    val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+    private val _networkLabel = MutableStateFlow(resolveNetworkLabel())
+    val networkLabel: StateFlow<String> = _networkLabel.asStateFlow()
+
+    private val _totalDisconnects = MutableStateFlow(0)
+    val totalDisconnects: StateFlow<Int> = _totalDisconnects.asStateFlow()
+
+    private val _totalReconnects = MutableStateFlow(0)
+    val totalReconnects: StateFlow<Int> = _totalReconnects.asStateFlow()
+
+    private val _networkHandoffCount = MutableStateFlow(0)
+    val networkHandoffCount: StateFlow<Int> = _networkHandoffCount.asStateFlow()
+
+    private val _networkEvents = MutableStateFlow<List<NetworkReconnectEvent>>(emptyList())
+    val networkEvents: StateFlow<List<NetworkReconnectEvent>> = _networkEvents.asStateFlow()
+
+    @Volatile
+    private var activeNetworkHandle: Long? = null
+
+    private var registered = false
+
+    private fun pushEvent(eventType: String, transport: String, detail: String) {
+        val rec = NetworkReconnectEvent(
+            timestampMs = System.currentTimeMillis(),
+            eventType = eventType,
+            transport = transport,
+            detail = detail
+        )
+        _networkEvents.value = (listOf(rec) + _networkEvents.value).take(25)
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val wasOffline = !_isConnected.value
+            val prevHandle = activeNetworkHandle
+            val newHandle = network.networkHandle
+            activeNetworkHandle = newHandle
+
+            val label = resolveNetworkLabel()
+            _isConnected.value = true
+            _networkLabel.value = label
+
+            if (wasOffline) {
+                _totalReconnects.value += 1
+                pushEvent("CONNECTED", label, "Network restored on $label — triggering auto-reconnect")
+            } else if (prevHandle != null && prevHandle != newHandle) {
+                _networkHandoffCount.value += 1
+                pushEvent("HANDOFF", label, "Switched network transport to $label cleanly")
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val usable = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val prevLabel = _networkLabel.value
+            val newLabel = labelFromCapabilities(capabilities)
+            _isConnected.value = usable || checkCurrentConnectivity()
+            _networkLabel.value = newLabel
+            if (prevLabel != newLabel && newLabel != "Offline") {
+                pushEvent("TRANSPORT", newLabel, "Active route: $newLabel")
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val stillConnected = checkCurrentConnectivity()
+            val label = if (stillConnected) resolveNetworkLabel() else "Offline"
+            val wasOnline = _isConnected.value
+            _isConnected.value = stillConnected
+            _networkLabel.value = label
+            if (!stillConnected && wasOnline) {
+                activeNetworkHandle = null
+                _totalDisconnects.value += 1
+                pushEvent("DISCONNECTED", "Offline", "Signal lost — waiting in background to auto-reconnect")
+            }
+        }
+
+        override fun onUnavailable() {
+            if (_isConnected.value) {
+                _totalDisconnects.value += 1
+            }
+            activeNetworkHandle = null
+            _isConnected.value = false
+            _networkLabel.value = "Offline"
+            pushEvent("UNAVAILABLE", "Offline", "No internet network available")
+        }
+    }
+
+    init {
+        register()
+        pushEvent(
+            eventType = if (_isConnected.value) "ARMED" else "OFFLINE",
+            transport = _networkLabel.value,
+            detail = "Background Network Auto-Reconnect armed (${_networkLabel.value})"
+        )
+    }
+
+    fun recordSessionEvent(eventType: String, detail: String) {
+        pushEvent(eventType, _networkLabel.value, detail)
+    }
+
+    private fun register() {
+        if (registered || connectivityManager == null) return
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivityManager.registerNetworkCallback(request, networkCallback)
+            registered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register NetworkCallback", e)
+        }
+    }
+
+    fun checkCurrentConnectivity(): Boolean {
+        val cm = connectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun resolveNetworkLabel(): String {
+        val cm = connectivityManager ?: return "Online"
+        val network = cm.activeNetwork ?: return "Offline"
+        val caps = cm.getNetworkCapabilities(network) ?: return "Offline"
+        return labelFromCapabilities(caps)
+    }
+
+    private fun labelFromCapabilities(caps: NetworkCapabilities): String {
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "5G/Mobile"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "Online"
+            else -> "Offline"
+        }
+    }
+
+    /**
+     * Suspends until the device reports active internet connectivity,
+     * allowing autoReconnect() to resume immediately when Wi-Fi/5G returns.
+     */
+    suspend fun awaitConnected() {
+        if (checkCurrentConnectivity()) {
+            _isConnected.value = true
+            return
+        }
+        _isConnected.first { it }
+        // Brief settle pause after radio handoff
+        delay(350L)
+    }
+
+    fun release() {
+        if (!registered || connectivityManager == null) return
+        try {
+            connectivityManager.unregisterNetworkCallback(networkCallback)
+            registered = false
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to unregister NetworkCallback", e)
+        }
+    }
+}

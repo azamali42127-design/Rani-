@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "RaniTask": {
+      "title": "RaniTask",
+      "description": "Background autonomous task executed for a user with strict pending/running/done/failed lifecycle and saved result metadata.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the task owner."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Original user request text (1 to 2000 characters)."
+        },
+        "selectedEngine": {
+          "type": "string",
+          "description": "Engine automatically selected by Rani without asking the user."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "running", "done", "failed"],
+          "description": "Truthful lifecycle status of the task."
+        },
+        "resultType": {
+          "type": "string",
+          "enum": ["text", "image", "video", "file", "link"],
+          "description": "Optional type of the completed output."
+        },
+        "resultSummary": {
+          "type": "string",
+          "description": "Optional concise summary or text result (up to 4000 characters)."
+        },
+        "resultUrl": {
+          "type": "string",
+          "description": "Optional HTTPS URL to the saved image, video, file, or link result."
+        },
+        "errorMessage": {
+          "type": "string",
+          "description": "Optional honest failure reason when status is failed."
+        },
+        "requiresApproval": {
+          "type": "boolean",
+          "description": "True only for big actions (sending money, shutting down server) requiring user approval before running."
+        },
+        "seenByUser": {
+          "type": "boolean",
+          "description": "False until a completed or failed task has been reported first to the user."
+        },
+        "serverUsed": {
+          "type": "string",
+          "description": "Optional backend/provider identifier that executed the task (e.g., railway, fly.io, pollinations)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp; clients submit FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp; clients submit FieldValue.serverTimestamp()."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server completion timestamp; clients submit FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "prompt",
+        "selectedEngine",
+        "status",
+        "requiresApproval",
+        "seenByUser",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rani_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/RaniTask" },
+      "description": "Per-user autonomous background tasks with status tracking (pending, running, done, failed) and saved output results."
+    }
+  }
+}

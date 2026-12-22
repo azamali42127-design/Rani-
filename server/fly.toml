@@ -1,0 +1,33 @@
+app = "muhammad-azam"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  FREE_USAGE_BUDGET_REQUESTS = "100000"
+  SERVER_MONITOR_DEFAULT_STATE = "sleeping"
+  SECONDARY_BACKEND_URL = "https://muhammad-azam-production.up.railway.app"
+  SECONDARY_HEALTH_INTERVAL_MS = "180000"
+  # Set SECONDARY_BACKEND_TOKEN via: flyctl secrets set -a muhammad-azam SECONDARY_BACKEND_TOKEN="..."
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "5s"
+    interval = "60s"
+    method = "GET"
+    timeout = "4s"
+    path = "/api/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

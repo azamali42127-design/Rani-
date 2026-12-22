@@ -1,0 +1,52 @@
+name: Deploy Rani Server to Fly.io
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "server/**"
+      - ".github/workflows/fly-deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: fly-deploy-muhammad-azam
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    name: Test routes & deploy to muhammad-azam.fly.dev
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test all Rani server routes and secondary health checks
+        run: node --test server/test/server.test.js server/test/secondary.test.js
+
+      - name: Setup Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy server to Fly.io (muhammad-azam)
+        working-directory: server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          OTP_PEPPER: ${{ secrets.OTP_PEPPER }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "ERROR: Add FLY_API_TOKEN in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -n "$JWT_SECRET" ] && [ -n "$OTP_PEPPER" ]; then
+            flyctl secrets set --stage --app muhammad-azam JWT_SECRET="$JWT_SECRET" OTP_PEPPER="$OTP_PEPPER"
+          fi
+          flyctl deploy --remote-only --app muhammad-azam --config fly.toml
+
+      - name: Check live health route
+        run: curl -fsS --max-time 10 https://muhammad-azam.fly.dev/api/health
