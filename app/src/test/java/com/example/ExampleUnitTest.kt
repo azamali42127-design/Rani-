@@ -1111,12 +1111,12 @@ class ExampleUnitTest {
     @Test
     fun gemini4LiveModelRoutingAndLiveTranslationWork() {
         val netCfg = com.example.network.LiveNetworkConfig()
-        assertEquals("gemini-4-live-preview", netCfg.primaryLiveModel)
-        assertEquals("gemini-4-live-translate-preview", netCfg.liveTranslateModel)
-        assertEquals("gemini-2.5-flash-native-audio-preview-12-2025", netCfg.fallbackLiveModel)
+        assertEquals("models/gemini-3.5-flash-lite", netCfg.primaryLiveModel)
+        assertEquals("models/gemini-3.5-flash-lite", netCfg.liveTranslateModel)
+        assertEquals("models/gemini-3.5-flash-lite", netCfg.fallbackLiveModel)
 
         assertEquals(
-            "gemini-4-live-preview",
+            "models/gemini-3.5-flash-lite",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1125,7 +1125,7 @@ class ExampleUnitTest {
             )
         )
         assertEquals(
-            "gemini-4-live-translate-preview",
+            "models/gemini-3.5-flash-lite",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1134,7 +1134,7 @@ class ExampleUnitTest {
             )
         )
         assertEquals(
-            "gemini-2.5-flash-native-audio-preview-12-2025",
+            "models/gemini-3.5-flash-lite",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,

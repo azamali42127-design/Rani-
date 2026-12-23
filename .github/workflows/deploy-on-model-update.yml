@@ -1,0 +1,80 @@
+name: Auto-Redeploy All Rani Services on Model Update
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "server/**"
+      - "app/src/main/java/com/example/ai/RaniGeminiRepository.kt"
+      - "app/src/main/java/com/example/engine/EngineModels.kt"
+      - "app/src/main/java/com/example/engine/ServerManagementEngine.kt"
+      - "app/src/main/java/com/example/engine/TeamOrchestratorEngine.kt"
+      - "app/src/main/java/com/example/engine/DesignTeamEngine.kt"
+      - "app/src/main/java/com/example/network/RaniNetworkConfig.kt"
+      - ".github/workflows/deploy-on-model-update.yml"
+  workflow_dispatch:
+    inputs:
+      core_model:
+        description: "Target model ID to deploy across all services"
+        required: false
+        default: "models/gemini-3.5-flash-lite"
+
+concurrency:
+  group: rani-model-redeploy-all
+  cancel-in-progress: false
+
+jobs:
+  test-and-redeploy-all:
+    name: Test & redeploy Fly.io, Railway, and Render services
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Run server test suite
+        working-directory: server
+        run: npm test
+
+      - name: Setup Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Redeploy Chhoti Rani (Fly.io)
+        if: ${{ secrets.FLY_API_TOKEN != '' }}
+        working-directory: server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          TARGET_MODEL: ${{ github.event.inputs.core_model || 'models/gemini-3.5-flash-lite' }}
+        run: |
+          flyctl secrets set --stage --app muhammad-azam RANI_CORE_MODEL="$TARGET_MODEL"
+          flyctl deploy --remote-only --app muhammad-azam --config fly.toml
+
+      - name: Trigger Bari Rani (Railway) redeploy webhook
+        if: ${{ secrets.RAILWAY_REDEPLOY_WEBHOOK_URL != '' }}
+        env:
+          HOOK_URL: ${{ secrets.RAILWAY_REDEPLOY_WEBHOOK_URL }}
+          TARGET_MODEL: ${{ github.event.inputs.core_model || 'models/gemini-3.5-flash-lite' }}
+        run: |
+          curl -fsS -X POST -H "Content-Type: application/json" \
+            -d "{\"model\":\"${TARGET_MODEL}\",\"source\":\"github_actions\"}" \
+            "$HOOK_URL"
+
+      - name: Trigger Render backup redeploy webhook
+        if: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' }}
+        env:
+          HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: curl -fsS -X POST "$HOOK_URL"
+
+      - name: Verify live health endpoints
+        run: |
+          curl -fsS --max-time 10 https://muhammad-azam.fly.dev/api/health || true
+          curl -fsS --max-time 10 https://muhammad-azam-production.up.railway.app/api/health || true

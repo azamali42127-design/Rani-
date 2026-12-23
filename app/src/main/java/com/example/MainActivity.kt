@@ -87,7 +87,9 @@ import com.example.ui.components.AuthOptionsDialog
 import com.example.ui.components.BilingualTranscriptionDialog
 import com.example.ui.components.LiveRoomPanel
 import com.example.ui.components.PermissionOnboardingDialog
+import com.example.ui.components.RealTimeErrorReportDialog
 import com.example.ui.components.UnifiedSettingsDialog
+import com.example.ui.components.buildFullErrorReportText
 import com.example.ui.components.VoiceMenuSheet
 import com.example.ui.components.VoiceModeDock
 import com.example.ui.components.hasMicrophonePermission
@@ -265,6 +267,8 @@ private fun RaniAppRoot(
     val pendingBigAction by viewModel.pendingBigAction.collectAsStateWithLifecycle()
     val activeWorkflow by viewModel.activeWorkflow.collectAsStateWithLifecycle()
     val isWorkflowBannerDismissed by viewModel.isWorkflowBannerDismissed.collectAsStateWithLifecycle()
+    val designTeamState by viewModel.designTeamState.collectAsStateWithLifecycle()
+    val errorReports by viewModel.errorReports.collectAsStateWithLifecycle()
     val playingRecordingPath by viewModel.playingRecordingPath.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
@@ -285,6 +289,7 @@ private fun RaniAppRoot(
     var showAttachChooserDialog by remember { mutableStateOf(false) }
     var showRoomPanel by remember { mutableStateOf(false) }
     var showActionsBox by remember { mutableStateOf(false) }
+    var showErrorReportDialog by remember { mutableStateOf(false) }
     var showUnifiedSettings by remember { mutableStateOf(false) }
     var showBilingualDialog by remember { mutableStateOf(false) }
     var showFiveEnginesDialog by remember { mutableStateOf(false) }
@@ -574,6 +579,23 @@ private fun RaniAppRoot(
                     onStatusMessage = { msg ->
                         showAuthSnackbar(msg)
                     }
+                )
+            }
+
+            if (showErrorReportDialog) {
+                RealTimeErrorReportDialog(
+                    reports = errorReports,
+                    onCopyAll = {
+                        val text = buildFullErrorReportText(errorReports)
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Rani AI Error Report", text))
+                        showAuthSnackbar("Error report copied (${errorReports.size})")
+                    },
+                    onClear = {
+                        viewModel.clearErrorReports()
+                        showAuthSnackbar("Error reports cleared")
+                    },
+                    onDismiss = { showErrorReportDialog = false }
                 )
             }
 
@@ -1022,9 +1044,28 @@ private fun RaniAppRoot(
                                     cameraLensFacing = liveCallCameraLensFacing,
                                     sharedScreenBitmap = sharedScreenFrame,
                                     unseenTopTask = unseenCompletedTasks.firstOrNull(),
+                                    designTeamState = designTeamState,
                                     activeWorkflow = activeWorkflow,
                                     showWorkflowBanner = !isWorkflowBannerDismissed,
+                                    errorReports = errorReports,
+                                    onOpenErrorReports = { showErrorReportDialog = true },
+                                    onSendChatMessage = { viewModel.sendDedicatedChatMessage(it) },
+                                    onCopyFeedback = { msg -> showAuthSnackbar(msg) },
                                     onDismissWorkflowBanner = { viewModel.dismissWorkflowBanner() },
+                                    onCopyDesignCard = { card ->
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText(card.title, card.copyText))
+                                        showAuthSnackbar("${card.agentName} copied!")
+                                    },
+                                    onCopyAllDesigns = {
+                                        val allText = viewModel.designTeamEngine.buildCombinedCopyText()
+                                        if (allText.isNotBlank()) {
+                                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Rani Design Team Kit", allText))
+                                            showAuthSnackbar("All ${designTeamState.cards.size} designs copied!")
+                                        }
+                                    },
+                                    onDismissDesigns = { viewModel.dismissDesignCards() },
                                     onMarkTaskSeen = { taskId -> viewModel.markRaniTaskSeen(taskId) },
                                     onOpenMenu = { showMenuSheet = true },
                                     onGrantMicPermission = {

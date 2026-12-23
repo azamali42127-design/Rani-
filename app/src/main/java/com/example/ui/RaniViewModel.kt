@@ -59,6 +59,9 @@ import com.example.engine.CodeAgentMode
 import com.example.engine.CodeAgentState
 import com.example.engine.CodeTaskRecord
 import com.example.engine.DelegationRecord
+import com.example.engine.DesignAgentCard
+import com.example.engine.DesignTeamEngine
+import com.example.engine.DesignTeamState
 import com.example.engine.DrivingExpenseCategory
 import com.example.engine.DrivingTelemetryEngine
 import com.example.engine.DrivingTelemetryState
@@ -96,6 +99,11 @@ import com.example.engine.SelfRecoveryInput
 import com.example.engine.SelfRecoveryState
 import com.example.engine.ServerManagementEngine
 import com.example.engine.ServerManagementState
+import com.example.engine.TeamOrchestratorEngine
+import com.example.engine.TeamRunSnapshot
+import com.example.engine.TeamSubTaskSpec
+import com.example.engine.TeamSubTaskStatus
+import com.example.engine.TeamWorkerOutput
 import com.example.engine.ToolCallingEngine
 import com.example.engine.ToolCallingState
 import com.example.engine.VisionAgentsEngine
@@ -125,6 +133,7 @@ import com.example.engine.WorkerStatus
 import com.example.engine.WorkflowSnapshot
 import com.example.engine.WorkflowStage
 import com.example.engine.WorkflowStateMachineEngine
+import com.example.engine.WorkflowWorkerNode
 import com.example.data.AutomationStepEntity
 import com.example.data.DrivingExpenseEntity
 import com.example.data.DrivingTripEntity
@@ -147,6 +156,7 @@ import com.example.data.VideoProjectEntity
 import com.example.data.VideoStage
 import com.example.data.ViralTopicEntity
 import com.example.data.VoiceMessageEntity
+import com.example.ui.components.ErrorProblemReport
 import com.example.network.NetworkReconnectEvent
 import com.example.network.RaniFlyBackendClient
 import com.example.network.RaniNetworkMonitor
@@ -237,8 +247,160 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     val activeWorkflow: StateFlow<WorkflowSnapshot> = workflowEngine.activeWorkflow
     val isWorkflowBannerDismissed: StateFlow<Boolean> = workflowEngine.isBannerDismissed
 
+    val teamOrchestratorEngine = TeamOrchestratorEngine(coreModelName = "models/gemini-3.5-flash-lite")
+    val activeTeamRun: StateFlow<TeamRunSnapshot> = teamOrchestratorEngine.snapshot
+
+    val designTeamEngine = DesignTeamEngine()
+    val designTeamState: StateFlow<DesignTeamState> = designTeamEngine.state
+
+    private val _errorReports = MutableStateFlow<List<ErrorProblemReport>>(emptyList())
+    val errorReports: StateFlow<List<ErrorProblemReport>> = _errorReports.asStateFlow()
+
+    fun recordErrorReport(title: String, source: String, stage: String, detail: String) {
+        val cleanDetail = detail.trim().ifBlank { "Unknown error" }
+        val now = System.currentTimeMillis()
+        val prev = _errorReports.value
+        val duplicateRecent = prev.firstOrNull()?.let {
+            it.title == title && it.source == source && it.detail == cleanDetail && (now - it.timestampMs) < 2_000L
+        } == true
+        if (duplicateRecent) return
+        val entry = ErrorProblemReport(
+            title = title,
+            source = source,
+            stage = stage,
+            detail = cleanDetail.take(1200),
+            timestampMs = now
+        )
+        _errorReports.value = (listOf(entry) + prev).take(40)
+    }
+
+    fun clearErrorReports() {
+        _errorReports.value = emptyList()
+    }
+
+    fun sendDedicatedChatMessage(promptText: String) {
+        submitVoiceOrTextPrompt(promptText)
+    }
+
     fun dismissWorkflowBanner() {
         workflowEngine.dismissBanner()
+    }
+
+    fun dismissDesignCards() {
+        designTeamEngine.clearCards()
+    }
+
+    fun runDesignTeamTask(prompt: String, preferredFramework: String = "google_adk") {
+        val clean = prompt.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            executeDesignTeamPrompt(clean, preferredFramework, taskId = null)
+        }
+    }
+
+    private suspend fun executeDesignTeamPrompt(
+        prompt: String,
+        preferredFramework: String,
+        taskId: String?
+    ): DesignTeamState {
+        val targetAgents = designTeamEngine.detectRequestedAgents(prompt)
+        designTeamEngine.markRunning(prompt, targetAgents)
+        workflowEngine.transitionStage(
+            stage = WorkflowStage.EXECUTION,
+            completionPercent = 55,
+            routeLabel = "$preferredFramework (${targetAgents.size} design agents)"
+        )
+        val primaryUrl = RaniAuthManager.getBackendBaseUrl(appContext)
+        val secondaryUrl = RaniAuthManager.getSecondaryBackendBaseUrl(appContext)
+        val timeoutMs = serverManagementEngine.state.value.requestTimeoutMs.coerceAtLeast(8_000)
+
+        val remote = RaniFlyBackendClient.runDesignTeamWithFailover(
+            primaryBaseUrl = primaryUrl,
+            secondaryBaseUrl = secondaryUrl,
+            preferSecondary = serverManagementEngine.state.value.activeBackendRole == "secondary",
+            prompt = prompt,
+            agentIds = targetAgents,
+            preferredFramework = preferredFramework,
+            timeoutMs = timeoutMs
+        )
+
+        val finalState = when (remote) {
+            is RaniFlyBackendClient.BackendApiResult.Success -> {
+                val data = remote.data
+                val cards = data.cards.map { dto ->
+                    DesignAgentCard(
+                        id = dto.id,
+                        agentId = dto.agentId,
+                        agentName = dto.agentName,
+                        urduLabel = dto.urduLabel,
+                        category = dto.category,
+                        title = dto.title,
+                        summary = dto.summary,
+                        assetPrompt = dto.assetPrompt,
+                        specJson = dto.specJson,
+                        copyText = dto.copyText,
+                        mode = dto.mode
+                    )
+                }
+                designTeamEngine.applyResult(
+                    prompt = prompt,
+                    frameworkUsed = data.frameworkUsed,
+                    coreModel = data.coreModel,
+                    cards = cards,
+                    usedFailover = data.usedFailover,
+                    switchoverNote = data.switchoverNote,
+                    errorNote = data.errorNote
+                )
+                designTeamEngine.state.value
+            }
+            is RaniFlyBackendClient.BackendApiResult.Failure -> {
+                val fallbackCards = designTeamEngine.buildLocalFallbackCards(prompt, targetAgents)
+                val switchNote = "Server unreachable (${remote.message}) → local 4-agent blueprint mode par switch kiya."
+                recordErrorReport(
+                    title = "Design Server Unreachable",
+                    source = "DesignTeamEngine",
+                    stage = "EXECUTION",
+                    detail = remote.message
+                )
+                designTeamEngine.applyResult(
+                    prompt = prompt,
+                    frameworkUsed = "google_adk_local_fallback",
+                    coreModel = "models/gemini-3.5-flash-lite",
+                    cards = fallbackCards,
+                    usedFailover = true,
+                    switchoverNote = switchNote,
+                    errorNote = ""
+                )
+                designTeamEngine.state.value
+            }
+        }
+
+        val summaryText = finalState.cards.joinToString("\n\n") { it.copyText }
+        val spoken = "Sir, ${finalState.cards.size} design tayyar ho gaye (${finalState.frameworkUsed}). Screen par copy button ke saath dikha diye hain."
+        if (!taskId.isNullOrBlank()) {
+            taskRepository.markTaskDone(
+                taskId = taskId,
+                resultType = RaniTaskResultType.TEXT,
+                resultSummary = summaryText.take(3500),
+                serverUsed = finalState.frameworkUsed
+            )
+            announcedUnseenTaskIds.add(taskId)
+        }
+        workflowEngine.transitionStage(
+            stage = WorkflowStage.COMPLETED,
+            completionPercent = 100,
+            routeLabel = "${finalState.frameworkUsed} • ${finalState.cards.size} designs",
+            warningOrError = finalState.errorNote.ifBlank { finalState.switchoverNote.ifBlank { null } },
+            fallbackActive = finalState.usedFailover
+        )
+        repository.addVoiceMessage(
+            isUser = false,
+            text = summaryText.take(2000),
+            actionBadge = "design • ${finalState.frameworkUsed}"
+        )
+        _actionBanner.value = spoken
+        voiceEngine.speak(spoken, settings.value.language)
+        return finalState
     }
 
     // Engines 21..25 (Security Guard, Customer Finder, Customer Dealing, Room Voices, Room Admin)
@@ -3011,28 +3173,44 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 voiceEngine.speak(finalReply, effectiveLang)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Text prompt timed out", e)
-                _voiceAiState.value = AiUiState.Error(
-                    when (lang) {
-                        RaniLanguage.HINDI -> "नेटवर्क धीमा होने से समय समाप्त हो गया। कृपया पुनः प्रयास करें।"
-                        RaniLanguage.ENGLISH -> "Request timed out due to slow network. Please try again."
-                        RaniLanguage.URDU -> "نیٹ ورک سست ہونے کی وجہ سے وقت ختم ہو گیا۔ دوبارہ کوشش کریں۔"
-                    }
+                val timeoutMsg = when (lang) {
+                    RaniLanguage.HINDI -> "नेटवर्क धीमा होने से समय समाप्त हो गया। कृपया पुनः प्रयास करें।"
+                    RaniLanguage.ENGLISH -> "Request timed out due to slow network. Please try again."
+                    RaniLanguage.URDU -> "نیٹ ورک سست ہونے کی وجہ سے وقت ختم ہو گیا۔ دوبارہ کوشش کریں۔"
+                }
+                recordErrorReport(
+                    title = "Request Timeout",
+                    source = "Gemini Text/Chat",
+                    stage = "RESPONSE",
+                    detail = timeoutMsg
                 )
+                _voiceAiState.value = AiUiState.Error(timeoutMsg)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Text Gemini processing failed", e)
                 val quota = QuotaErrorParser.parse(e)
                 if (quota.isQuotaError) {
+                    recordErrorReport(
+                        title = "API Quota Limit",
+                        source = "Gemini Text/Chat",
+                        stage = "RESPONSE",
+                        detail = quota.rawMessage
+                    )
                     handleQuotaError(quota, _voiceAiState)
                 } else {
-                    _voiceAiState.value = AiUiState.Error(
-                        e.localizedMessage ?: when (lang) {
-                            RaniLanguage.HINDI -> "रानी AI से जुड़ने में त्रुटि हुई।"
-                            RaniLanguage.ENGLISH -> "Could not connect to Rani AI."
-                            RaniLanguage.URDU -> "رانی AI سے رابطہ کرنے میں خرابی پیش آئی۔"
-                        }
+                    val errMsg = e.localizedMessage ?: when (lang) {
+                        RaniLanguage.HINDI -> "रानी AI से जुड़ने में त्रुटि हुई।"
+                        RaniLanguage.ENGLISH -> "Could not connect to Rani AI."
+                        RaniLanguage.URDU -> "رانی AI سے رابطہ کرنے میں خرابی پیش آئی۔"
+                    }
+                    recordErrorReport(
+                        title = "Gemini Request Failed",
+                        source = "Gemini Text/Chat",
+                        stage = "RESPONSE",
+                        detail = errMsg
                     )
+                    _voiceAiState.value = AiUiState.Error(errMsg)
                 }
             }
         }
@@ -7007,6 +7185,12 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             )
             createResult.onFailure { err ->
                 val honestErr = "Kaam Firestore rani_tasks mein save nahi ho saka. Wajah: ${err.localizedMessage ?: "Permission/network error"}"
+                recordErrorReport(
+                    title = "Firestore Save Failed",
+                    source = "RaniTaskRepository",
+                    stage = "QUEUE",
+                    detail = honestErr
+                )
                 repository.addVoiceMessage(isUser = false, text = honestErr, actionBadge = "Save Failed")
                 _voiceAiState.value = AiUiState.Error(honestErr)
                 voiceEngine.speak(honestErr, settings.value.language)
@@ -7080,8 +7264,121 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            // Design Studio Team (Google ADK / LangGraph / CrewAI -> 4 parallel design agents)
+            if (designTeamEngine.isDesignTaskPrompt(prompt)) {
+                taskRepository.markTaskRunning(taskId, serverUsed = "google_adk_design_team")
+                executeDesignTeamPrompt(prompt, preferredFramework = "google_adk", taskId = taskId)
+                return@launch
+            }
+
+            // Team Orchestrator: automatically split multi-part tasks and run specialized engines in parallel
+            val plannedTeamTasks = teamOrchestratorEngine.planSubTasks(prompt, primaryHint = selectedEngine)
+            if (plannedTeamTasks.size >= 2) {
+                taskRepository.markTaskRunning(taskId, serverUsed = "team_parallel(${plannedTeamTasks.size})")
+                val teamSnap = teamOrchestratorEngine.runTeamTask(
+                    rootPrompt = prompt,
+                    primaryHint = selectedEngine,
+                    explicitSubTasks = plannedTeamTasks,
+                    onProgress = { snap ->
+                        val warningLine = when {
+                            snap.errorLines.isNotEmpty() -> snap.errorLines.last()
+                            snap.switchoverNotes.isNotEmpty() -> snap.switchoverNotes.last()
+                            else -> null
+                        }
+                        workflowEngine.updateWorkersList(
+                            snap.results.map { member ->
+                                WorkflowWorkerNode(
+                                    id = member.id,
+                                    workerName = member.engineUsed,
+                                    subTaskTitle = member.subPrompt.replace(Regex("""\[focus:\s*[a-z_]+]"""), "").trim().take(60),
+                                    stage = WorkflowStage.EXECUTION,
+                                    status = when (member.status) {
+                                        TeamSubTaskStatus.QUEUED -> WorkerStatus.QUEUED
+                                        TeamSubTaskStatus.RUNNING -> WorkerStatus.RUNNING
+                                        TeamSubTaskStatus.SWITCHED_FALLBACK -> WorkerStatus.FALLBACK
+                                        TeamSubTaskStatus.DONE -> WorkerStatus.DONE
+                                        TeamSubTaskStatus.FAILED -> WorkerStatus.FAILED
+                                    },
+                                    attempt = member.attemptedEngines.size.coerceAtLeast(1),
+                                    routeUsed = member.engineUsed,
+                                    note = when {
+                                        member.status == TeamSubTaskStatus.FAILED && member.errorNote.isNotBlank() -> member.errorNote.take(110)
+                                        member.switchoverNote.isNotBlank() -> member.switchoverNote.take(110)
+                                        member.status == TeamSubTaskStatus.DONE -> "Done (${member.durationMs}ms)"
+                                        else -> "Selected best engine: ${member.selectedEngine}"
+                                    }
+                                )
+                            }
+                        )
+                        workflowEngine.transitionStage(
+                            stage = when {
+                                snap.isRunning -> WorkflowStage.EXECUTION
+                                snap.subTasksDone > 0 -> WorkflowStage.COMPLETED
+                                else -> WorkflowStage.FAILED
+                            },
+                            completionPercent = snap.completionPercent,
+                            routeLabel = "Team ${snap.subTasksDone}/${snap.subTasksTotal} • ${snap.coreModel}",
+                            warningOrError = warningLine,
+                            fallbackActive = snap.failoverCount > 0
+                        )
+                    },
+                    executeOnEngine = { engineId, spec ->
+                        executeTeamSubTaskOnEngine(engineId, spec)
+                    }
+                )
+                val firstUrl = Regex("""https://[^\s"'<>]+""").find(teamSnap.combinedSummary)?.value
+                if (teamSnap.subTasksDone > 0) {
+                    if (teamSnap.errorLines.isNotEmpty()) {
+                        recordErrorReport(
+                            title = "Team Engine Switchover Warning",
+                            source = "TeamOrchestrator",
+                            stage = "EXECUTION",
+                            detail = teamSnap.errorLines.joinToString("\n")
+                        )
+                    }
+                    taskRepository.markTaskDone(
+                        taskId = taskId,
+                        resultType = if (firstUrl != null) RaniTaskResultType.LINK else RaniTaskResultType.TEXT,
+                        resultSummary = teamSnap.combinedSummary.take(3500),
+                        resultUrl = firstUrl,
+                        serverUsed = "team_parallel(${teamSnap.coreModel})"
+                    )
+                    announcedUnseenTaskIds.add(taskId)
+                    repository.addVoiceMessage(
+                        isUser = false,
+                        text = teamSnap.combinedSummary,
+                        actionBadge = if (teamSnap.failoverCount > 0) "team • switch(${teamSnap.failoverCount})" else "team • done(${teamSnap.subTasksDone}/${teamSnap.subTasksTotal})"
+                    )
+                    _actionBanner.value = teamSnap.spokenSummary
+                    voiceEngine.speak(teamSnap.spokenSummary, settings.value.language)
+                } else {
+                    val errText = teamSnap.errorLines.joinToString(" | ").ifBlank { "Tamam team engines fail ho gaye." }
+                    recordErrorReport(
+                        title = "Team Execution Failed",
+                        source = "TeamOrchestrator",
+                        stage = "FAILED",
+                        detail = errText
+                    )
+                    taskRepository.markTaskFailed(
+                        taskId = taskId,
+                        errorMessage = errText,
+                        serverUsed = "team_parallel(${teamSnap.coreModel})"
+                    )
+                    announcedUnseenTaskIds.add(taskId)
+                    repository.addVoiceMessage(
+                        isUser = false,
+                        text = teamSnap.combinedSummary,
+                        actionBadge = "team • failed"
+                    )
+                    _actionBanner.value = "Team Error: $errText"
+                    voiceEngine.speak(teamSnap.spokenSummary, settings.value.language)
+                }
+                return@launch
+            }
+
             // Rule 2: Wake ONLY the single needed engine; sleep it in finally{}
             toolCallingEngine.beginOnDemandTool(selectedEngine)
+            val singleTaskStartedMs = System.currentTimeMillis()
             var activeServer = "server"
             try {
                 when (selectedEngine) {
@@ -7515,6 +7812,11 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                             fallbackActive = outcome.usedFallback
                         )
                         val doneMsg = "Yes sir, kaam ho gaya: ${prompt.take(50)}."
+                        teamOrchestratorEngine.recordOutcome(
+                            engineId = selectedEngine,
+                            succeeded = true,
+                            latencyMs = (System.currentTimeMillis() - singleTaskStartedMs).coerceAtLeast(1L)
+                        )
                         announcedUnseenTaskIds.add(taskId)
                         repository.addVoiceMessage(
                             isUser = false,
@@ -7530,6 +7832,18 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 // Rule 7: State honestly WHY it failed — zero empty promises
                 val exactReason = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                recordErrorReport(
+                    title = "Background Task Failed",
+                    source = selectedEngine,
+                    stage = "FAILED",
+                    detail = "$prompt\nError: $exactReason"
+                )
+                teamOrchestratorEngine.recordOutcome(
+                    engineId = selectedEngine,
+                    succeeded = false,
+                    latencyMs = (System.currentTimeMillis() - singleTaskStartedMs).coerceAtLeast(1L),
+                    errorMessage = exactReason
+                )
                 workflowEngine.updateWorkerStatus(
                     stage = WorkflowStage.RESPONSE,
                     workerName = "ResponseWorker",
@@ -7559,6 +7873,172 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 // Rule 2: Immediately put the single woken engine back to sleep
                 toolCallingEngine.endOnDemandTool(selectedEngine)
             }
+        }
+    }
+
+    /**
+     * Executes a single sub-task slot inside the parallel Team Orchestrator.
+     * Wakes only the requested engine for this slot and immediately sleeps it in finally{}.
+     */
+    private suspend fun executeTeamSubTaskOnEngine(
+        engineId: String,
+        spec: TeamSubTaskSpec
+    ): TeamWorkerOutput {
+        val cleanPrompt = spec.subPrompt.replace(Regex("""\[focus:\s*[a-z_]+]"""), "").trim()
+        val primaryUrl = RaniAuthManager.getBackendBaseUrl(appContext)
+        val secondaryUrl = RaniAuthManager.getSecondaryBackendBaseUrl(appContext)
+        val timeoutMs = serverManagementEngine.state.value.requestTimeoutMs
+        val trackedTool = engineId.takeIf { it != "local_gemini_fallback" && it != "server_engine_backup" && it != "server_search_backup" }
+        if (trackedTool != null) toolCallingEngine.beginOnDemandTool(trackedTool)
+        return try {
+            when (engineId) {
+                "google_search" -> {
+                    val res = gemini.runLiveGoogleSearch(
+                        query = cleanPrompt,
+                        language = settings.value.language,
+                        autoLanguageSwitch = settings.value.autoLanguageSwitch
+                    )
+                    TeamWorkerOutput(
+                        text = res.answerText,
+                        routeLabel = "google_search",
+                        url = res.sources.firstOrNull()?.uri?.takeIf { it.startsWith("https://") }
+                    )
+                }
+                "server_search_backup", "server_engine_backup" -> {
+                    val remote = RaniFlyBackendClient.runEngineTaskWithFailover(
+                        primaryBaseUrl = primaryUrl,
+                        secondaryBaseUrl = secondaryUrl,
+                        preferSecondary = serverManagementEngine.state.value.activeBackendRole == "secondary",
+                        engine = spec.preferredEngine,
+                        prompt = cleanPrompt,
+                        timeoutMs = timeoutMs
+                    )
+                    when (remote) {
+                        is RaniFlyBackendClient.BackendApiResult.Success -> TeamWorkerOutput(
+                            text = remote.data.answerText.ifBlank { "Completed on backup server." },
+                            routeLabel = remote.data.servedByBaseUrl.removePrefix("https://").ifBlank { engineId }
+                        )
+                        is RaniFlyBackendClient.BackendApiResult.Failure -> throw IllegalStateException(remote.message)
+                    }
+                }
+                "image_studio", "pollinations_fallback", "ai_horde_fallback" -> {
+                    val backendUrls = listOfNotNull(
+                        primaryUrl.takeIf { it.isNotBlank() },
+                        secondaryUrl.takeIf { it.isNotBlank() }
+                    ).distinct()
+                    val img = gemini.generateFreeStudioImage(
+                        prompt = cleanPrompt,
+                        aspectRatio = _studioAspectRatio.value,
+                        modelChoice = _studioSelectedModel.value,
+                        resolutionTier = _studioResolutionTier.value,
+                        editMode = StudioEditMode.STANDARD,
+                        backendUrls = backendUrls
+                    )
+                    val savedPath = PhoneActionExecutor.saveChatImageFile(appContext, img.bitmap)
+                    _inlineImageOverlay.value = InlineGeneratedImageOverlay(
+                        id = spec.id,
+                        prompt = cleanPrompt,
+                        englishPrompt = img.englishPrompt,
+                        providerLabel = img.providerLabel,
+                        bitmap = img.bitmap,
+                        filePath = savedPath,
+                        isLoading = false,
+                        statusText = "Ho gaya (${img.providerLabel})"
+                    )
+                    TeamWorkerOutput(
+                        text = "Image tayyar (${img.providerLabel}, ${img.bitmap.width}×${img.bitmap.height}).",
+                        routeLabel = img.providerId,
+                        extraImagePath = savedPath
+                    )
+                }
+                "security_guard" -> {
+                    val check = securityGuardEngine.sanitizeAndCheckInjection(cleanPrompt, "team_orchestrator")
+                    val text = if (!check.first) check.second else {
+                        val sec = securityGuardEngine.state.value
+                        "Security OK: voiceLock=${sec.ownerVoiceLockEnabled}, lockedServers=${sec.lockedServers.size}, blocked=${sec.blockedInjectionCount}."
+                    }
+                    TeamWorkerOutput(text = text, routeLabel = "security_guard")
+                }
+                "customer_finder" -> {
+                    customerFinderEngine.beginSearch(cleanPrompt)
+                    val res = gemini.runLiveGoogleSearch(
+                        query = "communities groups platforms for live audio video room app users: $cleanPrompt",
+                        language = settings.value.language,
+                        autoLanguageSwitch = settings.value.autoLanguageSwitch
+                    )
+                    val targets = res.sources.take(8).map { src ->
+                        LeadCommunityTarget(
+                            platform = src.domain.ifBlank { "Web" },
+                            groupOrCommunityName = src.title.ifBlank { src.domain },
+                            targetAudienceNote = "Discovered via Team Customer Finder",
+                            url = src.uri.takeIf { it.startsWith("https://") }
+                        )
+                    }
+                    customerFinderEngine.recordFindings(cleanPrompt, targets, res.answerText)
+                    TeamWorkerOutput(
+                        text = customerFinderEngine.buildSummaryReport() + "\n" + res.answerText.take(900),
+                        routeLabel = "customer_finder",
+                        url = targets.firstOrNull { it.url != null }?.url
+                    )
+                }
+                "customer_dealing" -> {
+                    val deal = customerDealingEngine.handleCustomerInquiry("Team Lead", cleanPrompt)
+                    TeamWorkerOutput(text = deal.raniDraftOrReply, routeLabel = "customer_dealing")
+                }
+                "room_voices" -> {
+                    val rv = roomVoicesEngine.state.value
+                    TeamWorkerOutput(
+                        text = "Room Voices: ${rv.participants.size} users active. ${rv.lastFloorCallout}",
+                        routeLabel = "room_voices"
+                    )
+                }
+                "room_admin" -> {
+                    val ticket = roomAdminEngine.processRoomSupportOrQuestion(
+                        roomId = roomAdminEngine.state.value.managedRooms.firstOrNull()?.roomId ?: "default_placeholder",
+                        userLabel = "TeamUser",
+                        userLanguage = RoomLanguage.URDU,
+                        message = cleanPrompt,
+                        urduTranslation = cleanPrompt
+                    )
+                    TeamWorkerOutput(text = "${ticket.raniAnswer} (${ticket.status})", routeLabel = "room_admin")
+                }
+                "translation" -> {
+                    val tr = gemini.translateTextWithGemini(cleanPrompt, settings.value.language.nativeName)
+                    TeamWorkerOutput(text = tr, routeLabel = "translation(models/gemini-3.5-flash-lite)")
+                }
+                "local_gemini_fallback" -> {
+                    val localReply = gemini.processVoiceCommand(
+                        userSpeech = cleanPrompt,
+                        language = settings.value.language,
+                        autoLanguageSwitch = settings.value.autoLanguageSwitch,
+                        recentHistory = emptyList(),
+                        currentNiche = settings.value.niche,
+                        unreadWhatsAppCount = whatsappMessages.value.size,
+                        pendingApprovalCount = 0,
+                        memoryContextPacket = buildCurrentOrchestratorContext()
+                    )
+                    TeamWorkerOutput(text = localReply.spokenReply, routeLabel = "local_gemini_3.5_flash_lite")
+                }
+                else -> {
+                    val remote = RaniFlyBackendClient.runEngineTaskWithFailover(
+                        primaryBaseUrl = primaryUrl,
+                        secondaryBaseUrl = secondaryUrl,
+                        preferSecondary = serverManagementEngine.state.value.activeBackendRole == "secondary",
+                        engine = engineId,
+                        prompt = cleanPrompt,
+                        timeoutMs = timeoutMs
+                    )
+                    when (remote) {
+                        is RaniFlyBackendClient.BackendApiResult.Success -> TeamWorkerOutput(
+                            text = remote.data.answerText.ifBlank { "Task completed on ${remote.data.engineUsed}." },
+                            routeLabel = remote.data.servedByBaseUrl.removePrefix("https://").ifBlank { engineId }
+                        )
+                        is RaniFlyBackendClient.BackendApiResult.Failure -> throw IllegalStateException(remote.message)
+                    }
+                }
+            }
+        } finally {
+            if (trackedTool != null) toolCallingEngine.endOnDemandTool(trackedTool)
         }
     }
 

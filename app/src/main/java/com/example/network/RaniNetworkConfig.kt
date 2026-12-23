@@ -20,11 +20,11 @@ private const val TAG = "RaniNetworkConfig"
  * Handles WebSocket disconnections, Wi-Fi/5G handoffs, and server GoAway notices automatically.
  */
 data class LiveNetworkConfig(
-    val primaryLiveModel: String = "gemini-4-live-preview",
-    val fallbackLiveModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
-    val secondaryLegacyLiveModel: String = "gemini-3.1-flash-live-preview",
-    val liveTranslateModel: String = "gemini-4-live-translate-preview",
-    val liveTranslateFallbackModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    val primaryLiveModel: String = "models/gemini-3.5-flash-lite",
+    val fallbackLiveModel: String = "models/gemini-3.5-flash-lite",
+    val secondaryLegacyLiveModel: String = "models/gemini-3.5-flash-lite",
+    val liveTranslateModel: String = "models/gemini-3.5-flash-lite",
+    val liveTranslateFallbackModel: String = "models/gemini-3.5-flash-lite",
     val initialBackoffMs: Long = 1_000L,
     val maxBackoffMs: Long = 15_000L,
     val backoffMultiplier: Double = 2.0,

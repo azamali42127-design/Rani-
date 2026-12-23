@@ -10,5 +10,11 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/server.test.js"
+  },
+  "dependencies": {
+    "@google/adk": "^2.7.0",
+    "@langchain/core": "^1.5.7",
+    "@langchain/langgraph": "^1.8.2",
+    "zod": "^4.6.7"
   }
 }

@@ -7,11 +7,12 @@ primary_region = "iad"
 [env]
   NODE_ENV = "production"
   PORT = "8080"
+  RANI_CORE_MODEL = "models/gemini-3.5-flash-lite"
   FREE_USAGE_BUDGET_REQUESTS = "100000"
   SERVER_MONITOR_DEFAULT_STATE = "sleeping"
   SECONDARY_BACKEND_URL = "https://muhammad-azam-production.up.railway.app"
   SECONDARY_HEALTH_INTERVAL_MS = "180000"
-  # Set SECONDARY_BACKEND_TOKEN via: flyctl secrets set -a muhammad-azam SECONDARY_BACKEND_TOKEN="..."
+  # Set SECONDARY_BACKEND_TOKEN and GEMINI_API_KEY via: flyctl secrets set -a muhammad-azam ...
 
 [http_service]
   internal_port = 8080

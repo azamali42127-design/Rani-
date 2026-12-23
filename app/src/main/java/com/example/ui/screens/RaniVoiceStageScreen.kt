@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -41,18 +42,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.SaveAlt
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
@@ -97,8 +100,14 @@ import com.example.data.RaniTaskRecord
 import com.example.data.RaniTaskStatus
 import com.example.data.VoiceMessageEntity
 import com.example.engine.WorkflowSnapshot
+import com.example.engine.DesignAgentCard
+import com.example.engine.DesignTeamState
 import com.example.engine.WorkflowStage
 import com.example.service.LiveStreamState
+import com.example.ui.components.AssistantFormattedMessage
+import com.example.ui.components.DedicatedChatView
+import com.example.ui.components.DesignTeamOutputPanel
+import com.example.ui.components.ErrorProblemReport
 import com.example.ui.components.InScreenWebAndVideoViewer
 import com.example.ui.components.WorkflowProgressPill
 import com.example.ui.components.extractSafeUrlsFromText
@@ -116,6 +125,8 @@ private const val VOICE_STAGE_TAG = "RaniVoiceStageScreen"
 private enum class StageFocus {
     IN_APP_WEB,
     IMAGE_RESULT,
+    DESIGN_RESULT,
+    DEDICATED_CHAT,
     LIVE_VIDEO_FEED,
     SEARCH_RESULT,
     UNSEEN_TASK_RESULT,
@@ -160,9 +171,17 @@ fun RaniVoiceStageScreen(
     cameraLensFacing: Int,
     sharedScreenBitmap: Bitmap?,
     unseenTopTask: RaniTaskRecord? = null,
+    designTeamState: DesignTeamState = DesignTeamState(),
     activeWorkflow: WorkflowSnapshot = WorkflowSnapshot(),
     showWorkflowBanner: Boolean = true,
+    errorReports: List<ErrorProblemReport> = emptyList(),
+    onOpenErrorReports: () -> Unit = {},
+    onSendChatMessage: (String) -> Unit = {},
+    onCopyFeedback: (String) -> Unit = {},
     onDismissWorkflowBanner: () -> Unit = {},
+    onCopyDesignCard: (DesignAgentCard) -> Unit = {},
+    onCopyAllDesigns: () -> Unit = {},
+    onDismissDesigns: () -> Unit = {},
     onMarkTaskSeen: (String) -> Unit = {},
     onOpenMenu: () -> Unit,
     onGrantMicPermission: () -> Unit,
@@ -189,10 +208,17 @@ fun RaniVoiceStageScreen(
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
 
+    var showDedicatedChat by remember { mutableStateOf(false) }
+    BackHandler(enabled = showDedicatedChat) {
+        showDedicatedChat = false
+    }
+
     // Decide ONE big focal item to show in the center stage
     val focus = when {
         !activeInAppUrl.isNullOrBlank() -> StageFocus.IN_APP_WEB
         inlineImageOverlay != null -> StageFocus.IMAGE_RESULT
+        designTeamState.cards.isNotEmpty() -> StageFocus.DESIGN_RESULT
+        showDedicatedChat -> StageFocus.DEDICATED_CHAT
         (isCameraShareEnabled && hasCameraPermission) || isScreenShareEnabled -> StageFocus.LIVE_VIDEO_FEED
         isLiveSearching || liveSearchResult != null || !liveSearchError.isNullOrBlank() -> StageFocus.SEARCH_RESULT
         unseenTopTask != null -> StageFocus.UNSEEN_TASK_RESULT
@@ -282,16 +308,62 @@ fun RaniVoiceStageScreen(
                     )
                 }
 
-                IconButton(
-                    onClick = onOpenMenu,
-                    modifier = Modifier.testTag("top_corner_menu_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Open menu",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenErrorReports,
+                        modifier = Modifier.testTag("top_error_reports_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ReportProblem,
+                                contentDescription = if (errorReports.isEmpty()) "Error reports" else "${errorReports.size} real-time errors",
+                                tint = if (errorReports.isEmpty()) Color.White.copy(alpha = 0.6f) else LotusCoral,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (errorReports.isNotEmpty()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = CrimsonAlert,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(16.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = if (errorReports.size > 9) "9+" else "${errorReports.size}",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { showDedicatedChat = !showDedicatedChat },
+                        modifier = Modifier.testTag("top_dedicated_chat_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Forum,
+                            contentDescription = if (showDedicatedChat) "Close chat" else "Open dedicated chat",
+                            tint = if (showDedicatedChat) ElectricCyan else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onOpenMenu,
+                        modifier = Modifier.testTag("top_corner_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "Open menu",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
             }
 
@@ -356,6 +428,30 @@ fun RaniVoiceStageScreen(
                         }
                     }
 
+                    StageFocus.DESIGN_RESULT -> {
+                        DesignTeamOutputPanel(
+                            state = designTeamState,
+                            onCopyCard = onCopyDesignCard,
+                            onCopyAll = onCopyAllDesigns,
+                            onDismiss = onDismissDesigns,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    StageFocus.DEDICATED_CHAT -> {
+                        DedicatedChatView(
+                            messages = recentMessages,
+                            errorReports = errorReports,
+                            isThinking = voiceAiState is AiUiState.Loading,
+                            onSendMessage = onSendChatMessage,
+                            onOpenErrorReports = onOpenErrorReports,
+                            onReplayVoice = onReplayVoice,
+                            onCopyFeedback = onCopyFeedback,
+                            onClose = { showDedicatedChat = false },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
                     StageFocus.LIVE_VIDEO_FEED -> {
                         FullWidthLiveVideoFeed(
                             isCameraShareEnabled = isCameraShareEnabled && hasCameraPermission,
@@ -408,6 +504,7 @@ fun RaniVoiceStageScreen(
                             onReplayVoice = onReplayVoice,
                             onInterruptSpeech = onInterruptSpeech,
                             onOpenUrlInApp = onOpenUrlInApp,
+                            onCopyFeedback = onCopyFeedback,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -430,6 +527,7 @@ private fun ConversationVoiceStage(
     onReplayVoice: (String) -> Unit,
     onInterruptSpeech: () -> Unit,
     onOpenUrlInApp: (String) -> Unit,
+    onCopyFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -565,14 +663,12 @@ private fun ConversationVoiceStage(
                         }
                     }
 
-                    Text(
+                    AssistantFormattedMessage(
                         text = errorMessage ?: assistantText,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = if (latestInlineBitmap != null) 19.sp else 22.sp,
-                            lineHeight = if (latestInlineBitmap != null) 28.sp else 32.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = if (errorMessage != null) LotusCoral else Color(0xFFF6F5FC)
+                        isError = errorMessage != null,
+                        textFontSize = if (latestInlineBitmap != null) 18.sp else 20.sp,
+                        textLineHeight = if (latestInlineBitmap != null) 27.sp else 30.sp,
+                        onCopyCodeFeedback = onCopyFeedback
                     )
 
                     AnimatedVisibility(visible = links.isNotEmpty()) {
@@ -975,7 +1071,7 @@ private fun FullWidthLiveVideoFeed(
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = MidnightIndigo),
                 modifier = Modifier.height(48.dp).testTag("live_feed_send_to_chat_button")
             ) {
-                Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Chat", fontWeight = FontWeight.Bold)
             }

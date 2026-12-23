@@ -9,7 +9,7 @@ process.env.DEV_EXPOSE_OTP = "true";
 process.env.JWT_SECRET = "test-only-random-secret-value-at-least-32-chars";
 process.env.OTP_PEPPER = "test-only-otp-pepper-value-at-least-32-chars";
 
-const { server } = require("../server");
+const { server, teamOrchestrator } = require("../server");
 
 let baseUrl = "";
 
@@ -121,7 +121,7 @@ test("server config sync validates HTTPS secondary URL and blocks localhost/http
 
   const saveOk = await requestJson("POST", "/api/server/config", {
     body: {
-      activeTextModel: "gemini-4-hydrogen",
+      activeTextModel: "models/gemini-3.5-flash-lite",
       requestTimeoutMs: 5000,
       autoFailoverEnabled: true,
       secondaryBaseUrl: "https://rani-ai-backup.onrender.com/"
@@ -186,4 +186,177 @@ test("big actions require explicit confirmation while normal actions run automat
   });
   assert.equal(confirmRes.status, 200);
   assert.equal(confirmRes.json.approved, true);
+});
+
+test("team orchestrator uses models/gemini-3.5-flash-lite, runs sub-tasks in parallel, keeps engines sleeping, and reports stats", async () => {
+  const cfgRes = await requestJson("GET", "/api/server/config");
+  assert.equal(cfgRes.status, 200);
+  assert.equal(cfgRes.json.config.activeTextModel, "models/gemini-3.5-flash-lite");
+
+  const runRes = await requestJson("POST", "/api/team/run", {
+    body: { prompt: "check code bug and write a summary report and check server health" }
+  });
+  assert.equal(runRes.status, 200);
+  assert.equal(runRes.json.ok, true);
+  assert.equal(runRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.equal(runRes.json.subTasksTotal, 3);
+  assert.equal(runRes.json.subTasksDone, 3);
+  assert.equal(runRes.json.subTasksFailed, 0);
+  assert.ok(runRes.json.combinedSummary.includes("Team Report"));
+  assert.ok(runRes.json.spokenSummary.length > 0);
+
+  const healthAfter = await requestJson("GET", "/api/health");
+  assert.deepEqual(healthAfter.json.activeEngines, []);
+  assert.equal(healthAfter.json.sleepingEnginesCount, 20);
+
+  const statsRes = await requestJson("GET", "/api/team/stats");
+  assert.equal(statsRes.status, 200);
+  assert.equal(statsRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.ok(statsRes.json.engineStats.length >= 2);
+});
+
+test("team orchestrator auto-switches on error/timeout and penalizes stalled engines", async () => {
+  const res = await teamOrchestrator.runTeamTask({
+    prompt: "fix api bug",
+    timeoutMs: 120,
+    subTasks: [
+      { id: "t1", title: "Task 1", subPrompt: "fix api bug", preferredEngine: "code_agent", backupEngines: ["automation", "master_controller"] },
+      { id: "t2", title: "Task 2", subPrompt: "write summary", preferredEngine: "docs_coach", backupEngines: ["memory"] }
+    ],
+    customExecutor: async (engineId) => {
+      if (engineId === "code_agent") {
+        throw new Error("Simulated code_agent crash");
+      }
+      if (engineId === "docs_coach") {
+        await new Promise((r) => setTimeout(r, 260)); // Exceeds 120ms timeout -> stall!
+        return { ok: true, engineUsed: "docs_coach", answerText: "too late" };
+      }
+      return { ok: true, engineUsed: engineId, answerText: `Handled cleanly by ${engineId}` };
+    }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.subTasksDone, 2);
+  assert.equal(res.subTasksFailed, 0);
+  assert.equal(res.failoverCount, 2);
+  assert.ok(res.errors.some((e) => e.includes("Simulated code_agent crash")));
+  assert.ok(res.errors.some((e) => e.includes("timeout")));
+  assert.ok(res.switchovers.length === 2);
+
+  // Subsequent selection automatically prefers healthier backup over failed code_agent
+  const order = teamOrchestrator.selectBestEngineOrder("code_agent", ["automation"]);
+  assert.notEqual(order[0], "code_agent");
+
+  // Big-action gate still blocks dangerous commands before spawning team workers
+  const gatedTeam = await requestJson("POST", "/api/team/run", {
+    body: { prompt: "please shutdown server and send money" }
+  });
+  assert.equal(gatedTeam.status, 200);
+  assert.equal(gatedTeam.json.requiresApproval, true);
+});
+
+test("Google ADK runs gift design smoke test and all 4 design agents in parallel, then sleeps them", async () => {
+  const statusRes = await requestJson("GET", "/api/frameworks/status");
+  assert.equal(statusRes.status, 200);
+  assert.equal(statusRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.equal(statusRes.json.designAgents.length, 4);
+  assert.ok(statusRes.json.designAgents.every((a) => a.state === "sleeping"));
+
+  // Real small test task: create a live room gift design
+  const giftRes = await requestJson("POST", "/api/design/run", {
+    body: { prompt: "Royal Golden Crown Gift for live room" }
+  });
+  assert.equal(giftRes.status, 200);
+  assert.equal(giftRes.json.ok, true);
+  assert.equal(giftRes.json.frameworkUsed, "google_adk");
+  assert.equal(giftRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.equal(giftRes.json.agentsSleepingAfter, true);
+  assert.ok(giftRes.json.designs.some((d) => d.agentId === "gift_agent"));
+  assert.ok(giftRes.json.designs[0].copyText.length > 40);
+
+  // Full 4-agent parallel kit (Designer, Gift, Frame, Entry)
+  const fullRes = await requestJson("POST", "/api/design/run", {
+    body: { prompt: "complete full kit for Midnight Neon Live Room" }
+  });
+  assert.equal(fullRes.status, 200);
+  assert.equal(fullRes.json.designs.length, 4);
+  const ids = fullRes.json.designs.map((d) => d.agentId).sort();
+  assert.deepEqual(ids, ["designer_agent", "entry_agent", "frame_agent", "gift_agent"]);
+});
+
+test("tri-framework router auto-switches on failure and LangGraph resumes from saved checkpoint", async () => {
+  // Auto-failover: simulate google_adk failure -> router automatically switches to backup framework
+  const failoverRes = await requestJson("POST", "/api/frameworks/run", {
+    body: {
+      prompt: "Create a golden diamond gift",
+      preferredFramework: "google_adk",
+      simulateFailureFor: "google_adk"
+    }
+  });
+  assert.equal(failoverRes.status, 200);
+  assert.equal(failoverRes.json.ok, true);
+  assert.equal(failoverRes.json.usedFailover, true);
+  assert.notEqual(failoverRes.json.frameworkUsed, "google_adk");
+  assert.ok(failoverRes.json.switchoverNote.includes("google_adk"));
+
+  // LangGraph interrupt + checkpoint + resume on same threadId
+  const threadId = `test_resume_${Date.now()}`;
+  const interruptedRes = await requestJson("POST", "/api/frameworks/run", {
+    body: {
+      prompt: "Design VIP frame checkpoint workflow",
+      preferredFramework: "langgraph",
+      threadId,
+      simulateInterruptAtStep: "execute_agents"
+    }
+  });
+  // Router catches langgraph interrupt and fails over cleanly, while checkpoint is preserved
+  assert.equal(interruptedRes.status, 200);
+  const cpRes = await requestJson("GET", "/api/langgraph/checkpoints");
+  assert.equal(cpRes.status, 200);
+  assert.ok(cpRes.json.checkpoints.some((c) => c.threadId === threadId && c.lastNode === "parse_plan"));
+
+  // Resume directly on LangGraph with the same threadId -> completes from checkpoint
+  const resumedRes = await requestJson("POST", "/api/frameworks/run", {
+    body: {
+      prompt: "Design VIP frame checkpoint workflow",
+      preferredFramework: "langgraph",
+      threadId
+    }
+  });
+  assert.equal(resumedRes.status, 200);
+  assert.equal(resumedRes.json.frameworkUsed, "langgraph");
+  assert.equal(resumedRes.json.resumedFromNode, "parse_plan");
+  assert.equal(resumedRes.json.checkpointSaved, true);
+});
+
+test("model update triggers auto-redeploy report and /api/server/redeploy works", async () => {
+  const changeRes = await requestJson("POST", "/api/server/config", {
+    body: { activeTextModel: "models/gemini-3.5-flash-lite-canary" }
+  });
+  assert.equal(changeRes.status, 200);
+  assert.equal(changeRes.json.modelChanged, true);
+  assert.ok(changeRes.json.autoRedeploy);
+  assert.equal(changeRes.json.autoRedeploy.model, "models/gemini-3.5-flash-lite-canary");
+  assert.ok(Array.isArray(changeRes.json.autoRedeploy.services));
+  assert.ok(changeRes.json.autoRedeploy.services.length >= 3);
+
+  // Restore primary model
+  const restoreRes = await requestJson("POST", "/api/server/config", {
+    body: { activeTextModel: "models/gemini-3.5-flash-lite" }
+  });
+  assert.equal(restoreRes.status, 200);
+  assert.equal(restoreRes.json.modelChanged, true);
+
+  // Manual redeploy endpoint and status readback
+  const redeployRes = await requestJson("POST", "/api/server/redeploy", {
+    body: { reason: "test_verification", model: "models/gemini-3.5-flash-lite" }
+  });
+  assert.equal(redeployRes.status, 200);
+  assert.equal(redeployRes.json.ok, true);
+  assert.ok(redeployRes.json.autoRedeploy);
+
+  const historyRes = await requestJson("GET", "/api/server/redeploy");
+  assert.equal(historyRes.status, 200);
+  assert.equal(historyRes.json.ok, true);
+  assert.ok(historyRes.json.lastRedeployReport);
 });

@@ -3,6 +3,9 @@
 const http = require("node:http");
 const crypto = require("node:crypto");
 const { RaniEngineManager } = require("./engineManager");
+const { RaniTeamOrchestrator, CORE_TASK_MODEL } = require("./teamOrchestrator");
+const { RaniFrameworkRouter } = require("./frameworkRouter");
+const { listCheckpoints } = require("./langgraphEngine");
 
 const PORT = Number.parseInt(process.env.PORT || "8080", 10);
 const NODE_ENV = process.env.NODE_ENV || "development";
@@ -28,6 +31,8 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {
 }
 
 const engineManager = new RaniEngineManager();
+const teamOrchestrator = new RaniTeamOrchestrator({ engineManager, coreModel: CORE_TASK_MODEL });
+const frameworkRouter = new RaniFrameworkRouter();
 
 // In-memory stores (zero prototype pollution via Map)
 const otpStore = new Map(); // normalizedIdentifier -> { hash, channel, attempts, expiresAtMs }
@@ -72,8 +77,8 @@ const SECONDARY_REQUEST_TIMEOUT_MS = 4000;
 
 const serverConfig = {
   serverRole: SERVER_ROLE,
-  activeTextModel: "gemini-4-hydrogen",
-  activeLiveModel: "gemini-4-live-preview",
+  activeTextModel: CORE_TASK_MODEL,
+  activeLiveModel: "models/gemini-3.5-flash-lite",
   requestTimeoutMs: 5000,
   autoHealthCheckEnabled: true,
   autoFailoverEnabled: true,
@@ -478,6 +483,133 @@ async function forwardEngineTaskToSecondary(payload, fetchImpl = globalThis.fetc
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function forwardTeamTaskToSecondary(payload, fetchImpl = globalThis.fetch) {
+  syncSecondaryStateFromConfig();
+  refreshActiveRoutingTarget();
+
+  if (!serverConfig.autoFailoverEnabled) {
+    return { ok: false, reason: "auto_failover_disabled" };
+  }
+  const safeBaseUrl = validateHttpsPublicUrl(serverConfig.secondaryBaseUrl || "");
+  if (!safeBaseUrl) {
+    return { ok: false, reason: "secondary_not_configured" };
+  }
+  if (!secondaryHealthState.healthy) {
+    return { ok: false, reason: "secondary_offline" };
+  }
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SECONDARY_REQUEST_TIMEOUT_MS);
+  try {
+    const resp = await fetchImpl(`${safeBaseUrl}/api/team/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...getSecondaryAuthHeaders(safeBaseUrl)
+      },
+      body: JSON.stringify({
+        prompt: payload.prompt,
+        primaryHint: payload.primaryHint || "",
+        subTasks: payload.subTasks || null,
+        timeoutMs: payload.timeoutMs || 4000
+      }),
+      redirect: "manual",
+      signal: controller.signal
+    });
+    const latencyMs = Date.now() - startedAt;
+    if (!resp.ok) {
+      return { ok: false, reason: `secondary_team_http_${resp.status}` };
+    }
+    const remoteJson = await resp.json().catch(() => null);
+    if (!remoteJson || typeof remoteJson !== "object" || remoteJson.ok === false) {
+      return { ok: false, reason: "secondary_team_invalid_response" };
+    }
+    return {
+      ok: true,
+      data: {
+        ...remoteJson,
+        servedBy: "bari_rani_railway",
+        forwarded: true,
+        secondaryLatencyMs: latencyMs
+      }
+    };
+  } catch (err) {
+    const reason = err?.name === "AbortError" ? "secondary_team_timeout" : "secondary_team_network_error";
+    return { ok: false, reason };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let lastRedeployReport = null;
+
+/**
+ * Triggers configured HTTPS public deploy webhooks across all services whenever the
+ * active model changes. Validates URLs via validateHttpsPublicUrl (SSRF safe) and
+ * reports exact per-service status without fabricating successes.
+ */
+async function triggerAutoRedeployAllServices(reason, modelName, fetchImpl = globalThis.fetch) {
+  const hookDefs = [
+    ["fly_chhoti_rani", process.env.FLY_REDEPLOY_WEBHOOK_URL || ""],
+    ["railway_bari_rani", process.env.RAILWAY_REDEPLOY_WEBHOOK_URL || ""],
+    ["render_backup", process.env.RENDER_DEPLOY_HOOK_URL || ""],
+    ["crewai_worker", process.env.CREWAI_REDEPLOY_WEBHOOK_URL || ""]
+  ];
+
+  const services = await Promise.all(
+    hookDefs.map(async ([serviceName, rawUrl]) => {
+      const trimmed = stripWrappingQuotes(rawUrl);
+      if (!trimmed) {
+        return { service: serviceName, status: "not_configured", ok: false, note: "Webhook env var not set" };
+      }
+      const safeUrl = validateHttpsPublicUrl(trimmed);
+      if (!safeUrl) {
+        return { service: serviceName, status: "invalid_url", ok: false, note: "Must be a public https:// URL" };
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const resp = await fetchImpl(safeUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            event: "model_update_redeploy",
+            reason,
+            model: modelName,
+            triggeredAt: new Date().toISOString()
+          }),
+          redirect: "manual",
+          signal: controller.signal
+        });
+        return {
+          service: serviceName,
+          status: resp.ok ? "triggered" : `http_${resp.status}`,
+          ok: resp.ok,
+          note: resp.ok ? "Redeploy webhook accepted" : `Webhook returned HTTP ${resp.status}`
+        };
+      } catch (err) {
+        const note = err?.name === "AbortError" ? "Webhook timed out" : "Webhook network error";
+        return { service: serviceName, status: "error", ok: false, note };
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  const report = {
+    reason,
+    model: modelName,
+    triggeredAt: new Date().toISOString(),
+    configuredCount: services.filter((s) => s.status !== "not_configured").length,
+    triggeredCount: services.filter((s) => s.ok).length,
+    services
+  };
+  lastRedeployReport = report;
+  return report;
 }
 
 function startSecondaryHealthMonitor() {
@@ -948,11 +1080,19 @@ const server = http.createServer(async (req, res) => {
       }
       if (method === "POST") {
         const body = await readJsonBody(req);
+        const prevTextModel = serverConfig.activeTextModel;
+        const prevLiveModel = serverConfig.activeLiveModel;
+        let modelChanged = false;
+
         if (typeof body.activeTextModel === "string" && body.activeTextModel.trim()) {
-          serverConfig.activeTextModel = body.activeTextModel.trim().slice(0, 80);
+          const next = body.activeTextModel.trim().slice(0, 80);
+          if (next !== prevTextModel) modelChanged = true;
+          serverConfig.activeTextModel = next;
         }
         if (typeof body.activeLiveModel === "string" && body.activeLiveModel.trim()) {
-          serverConfig.activeLiveModel = body.activeLiveModel.trim().slice(0, 100);
+          const next = body.activeLiveModel.trim().slice(0, 100);
+          if (next !== prevLiveModel) modelChanged = true;
+          serverConfig.activeLiveModel = next;
         }
         if (typeof body.requestTimeoutMs === "number" && Number.isFinite(body.requestTimeoutMs)) {
           serverConfig.requestTimeoutMs = Math.min(30000, Math.max(2000, Math.round(body.requestTimeoutMs)));
@@ -980,12 +1120,33 @@ const server = http.createServer(async (req, res) => {
         }
         syncSecondaryStateFromConfig();
         refreshActiveRoutingTarget();
+
+        const autoRedeploy = modelChanged
+          ? await triggerAutoRedeployAllServices("model_updated", serverConfig.activeTextModel)
+          : null;
+
         return sendJson(res, 200, {
           ok: true,
           config: { ...serverConfig },
-          secondaryHealth: getSecondarySnapshot()
+          secondaryHealth: getSecondarySnapshot(),
+          modelChanged,
+          autoRedeploy
         });
       }
+    }
+
+    // 7b. Manual or pipeline redeploy trigger for all configured services
+    if (method === "POST" && path === "/api/server/redeploy") {
+      const body = await readJsonBody(req);
+      const targetModel = typeof body.model === "string" && body.model.trim()
+        ? body.model.trim().slice(0, 80)
+        : serverConfig.activeTextModel;
+      const report = await triggerAutoRedeployAllServices("manual_redeploy", targetModel);
+      return sendJson(res, 200, { ok: true, autoRedeploy: report });
+    }
+
+    if (method === "GET" && path === "/api/server/redeploy") {
+      return sendJson(res, 200, { ok: true, lastRedeployReport });
     }
 
     // 8. Engine Status (all engines + Server Monitor asleep by default)
@@ -1018,6 +1179,110 @@ const server = http.createServer(async (req, res) => {
         servedBy: "chhoti_rani_local",
         forwarded: false,
         fallbackReason: forwarded.reason
+      });
+    }
+
+    // 9b. Parallel Multi-Engine Team Orchestrator (forwards to Bari Rani when healthy, falls back locally otherwise)
+    if (method === "GET" && path === "/api/team/stats") {
+      return sendJson(res, 200, {
+        ok: true,
+        coreModel: serverConfig.activeTextModel,
+        lastRun: teamOrchestrator.lastRun,
+        engineStats: teamOrchestrator.getAllStats()
+      });
+    }
+
+    if (method === "POST" && path === "/api/team/run") {
+      const body = await readJsonBody(req);
+      const taskPayload = {
+        prompt: body.prompt || body.command || body.instruction || "",
+        primaryHint: body.primaryHint || body.engine || "",
+        subTasks: Array.isArray(body.subTasks) ? body.subTasks : null,
+        timeoutMs: Number.isFinite(body.timeoutMs) ? Math.min(15000, Math.max(100, body.timeoutMs)) : 4000
+      };
+      const forwarded = await forwardTeamTaskToSecondary(taskPayload);
+      if (forwarded.ok) {
+        return sendJson(res, 200, forwarded.data);
+      }
+      const teamResult = await teamOrchestrator.runTeamTask({
+        ...taskPayload,
+        usageSnapshot: getUsageSnapshot(),
+        serverConfig
+      });
+      return sendJson(res, teamResult.ok ? 200 : 400, {
+        ...teamResult,
+        servedBy: SERVER_ROLE === "secondary" ? "bari_rani_railway" : "chhoti_rani_local",
+        forwarded: false,
+        fallbackReason: forwarded.reason
+      });
+    }
+
+    // 9c. Tri-Framework Status (Google ADK, LangGraph, CrewAI + 4 Design Agents)
+    if (method === "GET" && path === "/api/frameworks/status") {
+      return sendJson(res, 200, {
+        ok: true,
+        ...frameworkRouter.getStatusSnapshot()
+      });
+    }
+
+    // 9d. LangGraph saved resumable checkpoints
+    if (method === "GET" && path === "/api/langgraph/checkpoints") {
+      return sendJson(res, 200, {
+        ok: true,
+        checkpoints: listCheckpoints()
+      });
+    }
+
+    // 9e. Auto-selected Tri-Framework Runner (Google ADK <-> LangGraph <-> CrewAI)
+    if (method === "POST" && path === "/api/frameworks/run") {
+      const body = await readJsonBody(req);
+      const prompt = String(body.prompt || body.command || body.instruction || "").trim();
+      if (!prompt) {
+        return sendJson(res, 400, { ok: false, error: "Prompt is required." });
+      }
+      const gated = engineManager.detectBigAction("", prompt);
+      if (gated) {
+        const approval = engineManager.createPendingApproval(
+          gated,
+          prompt,
+          `Action '${gated}' is protected and needs sir's confirmation first.`
+        );
+        return sendJson(res, 200, {
+          ok: true,
+          requiresApproval: true,
+          approval,
+          combinedText: `Yes sir, '${gated}' is a big action. Please confirm before I proceed.`
+        });
+      }
+      const result = await frameworkRouter.runAuto({
+        prompt,
+        agentIds: Array.isArray(body.agentIds) ? body.agentIds : null,
+        preferredFramework: typeof body.preferredFramework === "string" ? body.preferredFramework : null,
+        threadId: typeof body.threadId === "string" ? body.threadId : null,
+        designMode: body.designMode !== false,
+        simulateFailureFor: NODE_ENV === "test" ? body.simulateFailureFor : null,
+        simulateInterruptAtStep: NODE_ENV === "test" ? body.simulateInterruptAtStep : null
+      });
+      return sendJson(res, result.ok ? 200 : 500, {
+        ...result,
+        servedBy: SERVER_ROLE === "secondary" ? "bari_rani_railway" : "chhoti_rani_local"
+      });
+    }
+
+    // 9f. Google ADK 4-Agent Parallel Design Studio (Designer, Gift, Frame, Entry)
+    if (method === "POST" && path === "/api/design/run") {
+      const body = await readJsonBody(req);
+      const prompt = String(body.prompt || body.theme || "Royal Golden Live Room").trim();
+      const result = await frameworkRouter.runAuto({
+        prompt,
+        agentIds: Array.isArray(body.agentIds) ? body.agentIds : null,
+        preferredFramework: typeof body.preferredFramework === "string" ? body.preferredFramework : "google_adk",
+        threadId: typeof body.threadId === "string" ? body.threadId : null,
+        designMode: true
+      });
+      return sendJson(res, result.ok ? 200 : 500, {
+        ...result,
+        servedBy: SERVER_ROLE === "secondary" ? "bari_rani_railway" : "chhoti_rani_local"
       });
     }
 
@@ -1179,8 +1444,12 @@ module.exports = {
   validateHttpsPublicUrl,
   normalizeEnvHttpsUrl,
   engineManager,
+  teamOrchestrator,
+  frameworkRouter,
   checkSecondaryHealth,
   forwardEngineTaskToSecondary,
+  forwardTeamTaskToSecondary,
+  triggerAutoRedeployAllServices,
   secondaryHealthState,
   getSecondarySnapshot
 };

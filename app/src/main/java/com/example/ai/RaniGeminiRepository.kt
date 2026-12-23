@@ -37,8 +37,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "RaniGeminiRepo"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_MODEL = "models/gemini-3.5-flash-lite"
+private const val FALLBACK_MODEL = "models/gemini-3.5-flash-lite"
+
+private fun supportsThinkingLevel(modelName: String): Boolean {
+    val normalized = modelName.trim().lowercase().removePrefix("models/")
+    return normalized.startsWith("gemini-3") || normalized.startsWith("gemini-4")
+}
 
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
@@ -268,8 +273,10 @@ class RaniGeminiRepository {
                 responseMimeType = "application/json"
                 responseSchema = voiceIntentSchema
                 maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
+                if (supportsThinkingLevel(modelName)) {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = level
+                    }
                 }
             }
         )
@@ -316,8 +323,10 @@ class RaniGeminiRepository {
                 responseMimeType = "application/json"
                 responseSchema = voiceAudioSchema
                 maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                if (supportsThinkingLevel(PRIMARY_MODEL)) {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = ThinkingLevel.LOW
+                    }
                 }
             }
         )
@@ -544,8 +553,10 @@ class RaniGeminiRepository {
             },
             generationConfig = generationConfig {
                 maxOutputTokens = 2048
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
+                if (supportsThinkingLevel(modelName)) {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = level
+                    }
                 }
             }
         )
@@ -661,8 +672,10 @@ class RaniGeminiRepository {
             responseMimeType = "application/json"
             responseSchema = schema
             maxOutputTokens = tokens
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
+            if (supportsThinkingLevel(modelName)) {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         }
     )
@@ -961,8 +974,10 @@ class RaniGeminiRepository {
             modelName = PRIMARY_MODEL,
             generationConfig = generationConfig {
                 maxOutputTokens = 2048
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                if (supportsThinkingLevel(PRIMARY_MODEL)) {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = ThinkingLevel.LOW
+                    }
                 }
             }
         )
@@ -1062,8 +1077,10 @@ class RaniGeminiRepository {
                 responseMimeType = "application/json"
                 responseSchema = documentCoachSchema
                 maxOutputTokens = 8192
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                if (supportsThinkingLevel(PRIMARY_MODEL)) {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = ThinkingLevel.LOW
+                    }
                 }
             }
         )
@@ -1345,8 +1362,10 @@ class RaniGeminiRepository {
             modelName = PRIMARY_MODEL,
             generationConfig = generationConfig {
                 maxOutputTokens = 2048
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                if (supportsThinkingLevel(PRIMARY_MODEL)) {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = ThinkingLevel.LOW
+                    }
                 }
             }
         )
@@ -1512,8 +1531,10 @@ class RaniGeminiRepository {
                 modelName = modelId,
                 generationConfig = generationConfig {
                     maxOutputTokens = 2048
-                    thinkingConfig = thinkingConfig {
-                        thinkingLevel = ThinkingLevel.LOW
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = ThinkingLevel.LOW
+                        }
                     }
                 }
             )
@@ -1523,8 +1544,10 @@ class RaniGeminiRepository {
                 modelName = modelId,
                 generationConfig = generationConfig {
                     maxOutputTokens = 2048
-                    thinkingConfig = thinkingConfig {
-                        thinkingLevel = ThinkingLevel.MINIMAL
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = ThinkingLevel.MINIMAL
+                        }
                     }
                 }
             )
@@ -1553,8 +1576,10 @@ class RaniGeminiRepository {
                 modelName = modelId,
                 generationConfig = generationConfig {
                     maxOutputTokens = 2048
-                    thinkingConfig = thinkingConfig {
-                        thinkingLevel = ThinkingLevel.MINIMAL
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = ThinkingLevel.MINIMAL
+                        }
                     }
                 }
             )
@@ -1564,8 +1589,10 @@ class RaniGeminiRepository {
                 modelName = modelId,
                 generationConfig = generationConfig {
                     maxOutputTokens = 2048
-                    thinkingConfig = thinkingConfig {
-                        thinkingLevel = ThinkingLevel.MINIMAL
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = ThinkingLevel.MINIMAL
+                        }
                     }
                 }
             )
@@ -1597,9 +1624,9 @@ class RaniGeminiRepository {
             appendLine()
             appendLine(clean)
         }
-        val translatePrimary = modelCache.getOrPut("live_translate_model:gemini-4-live-translate-preview") {
+        val translatePrimary = modelCache.getOrPut("live_translate_model:models/gemini-3.5-flash-lite") {
             Firebase.ai.generativeModel(
-                modelName = "gemini-4-live-translate-preview",
+                modelName = "models/gemini-3.5-flash-lite",
                 generationConfig = generationConfig {
                     maxOutputTokens = if (drivingMode) 256 else 1024
                     thinkingConfig = thinkingConfig {
@@ -1631,8 +1658,10 @@ class RaniGeminiRepository {
                     modelName = modelId,
                     generationConfig = generationConfig {
                         maxOutputTokens = 1024
-                        thinkingConfig = thinkingConfig {
-                            thinkingLevel = ThinkingLevel.MINIMAL
+                        if (supportsThinkingLevel(modelId)) {
+                            thinkingConfig = thinkingConfig {
+                                thinkingLevel = ThinkingLevel.MINIMAL
+                            }
                         }
                     }
                 )
@@ -1642,8 +1671,10 @@ class RaniGeminiRepository {
                     modelName = modelId,
                     generationConfig = generationConfig {
                         maxOutputTokens = 1024
-                        thinkingConfig = thinkingConfig {
-                            thinkingLevel = ThinkingLevel.MINIMAL
+                        if (supportsThinkingLevel(modelId)) {
+                            thinkingConfig = thinkingConfig {
+                                thinkingLevel = ThinkingLevel.MINIMAL
+                            }
                         }
                     }
                 )
@@ -1690,8 +1721,10 @@ class RaniGeminiRepository {
                 systemInstruction = content { text(systemText) },
                 generationConfig = generationConfig {
                     maxOutputTokens = 2048
-                    thinkingConfig = thinkingConfig {
-                        thinkingLevel = ThinkingLevel.LOW
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = ThinkingLevel.LOW
+                        }
                     }
                 }
             )
@@ -1703,8 +1736,10 @@ class RaniGeminiRepository {
                 systemInstruction = content { text(systemText) },
                 generationConfig = generationConfig {
                     maxOutputTokens = 2048
-                    thinkingConfig = thinkingConfig {
-                        thinkingLevel = ThinkingLevel.MINIMAL
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = ThinkingLevel.MINIMAL
+                        }
                     }
                 }
             )
@@ -1901,7 +1936,9 @@ class RaniGeminiRepository {
                 modelName = modelId,
                 generationConfig = generationConfig {
                     maxOutputTokens = 512
-                    thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                    }
                 }
             )
         }
@@ -1910,7 +1947,9 @@ class RaniGeminiRepository {
                 modelName = modelId,
                 generationConfig = generationConfig {
                     maxOutputTokens = 512
-                    thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                    if (supportsThinkingLevel(modelId)) {
+                        thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                    }
                 }
             )
         }

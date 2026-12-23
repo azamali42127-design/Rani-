@@ -264,10 +264,10 @@ data class ServerEndpointProbe(
 )
 
 data class ServerManagementState(
-    val activeTextModel: String = "gemini-4-hydrogen",
-    val fallbackTextModel: String = "gemini-3.5-flash-lite",
-    val activeLiveModel: String = "gemini-4-live-preview",
-    val fallbackLiveModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    val activeTextModel: String = "models/gemini-3.5-flash-lite",
+    val fallbackTextModel: String = "models/gemini-3.5-flash-lite",
+    val activeLiveModel: String = "models/gemini-3.5-flash-lite",
+    val fallbackLiveModel: String = "models/gemini-3.5-flash-lite",
     val forceFallbackMode: Boolean = false,
     val hasSessionResumptionToken: Boolean = false,
     val backendBaseUrl: String = "https://muhammad-azam-production.up.railway.app",

@@ -36,6 +36,7 @@ object RaniFlyBackendClient {
     private const val PATH_SERVER_CONFIG = "/api/server/config"
     private const val PATH_ENGINES_STATUS = "/api/engines/status"
     private const val PATH_ENGINES_RUN = "/api/engines/run"
+    private const val PATH_DESIGN_RUN = "/api/design/run"
     private const val PATH_MONITOR_TEST = "/api/monitor/test"
     private const val PATH_ACTIONS_APPROVE = "/api/actions/approve"
 
@@ -111,6 +112,32 @@ object RaniFlyBackendClient {
         val answerText: String = "",
         val servedByBaseUrl: String = "",
         val usedFailover: Boolean = false
+    )
+
+    data class BackendDesignCardDto(
+        val id: String,
+        val agentId: String,
+        val agentName: String,
+        val urduLabel: String,
+        val category: String,
+        val title: String,
+        val summary: String,
+        val assetPrompt: String,
+        val specJson: String,
+        val copyText: String,
+        val mode: String
+    )
+
+    data class BackendDesignTeamResponse(
+        val ok: Boolean,
+        val frameworkUsed: String,
+        val coreModel: String,
+        val usedFailover: Boolean,
+        val switchoverNote: String,
+        val errorNote: String,
+        val spokenSummary: String,
+        val cards: List<BackendDesignCardDto>,
+        val servedByBaseUrl: String
     )
 
     /**
@@ -492,6 +519,85 @@ object RaniFlyBackendClient {
                 BackendApiResult.Success(msg, resp.httpCode, resp.latencyMs)
             }
         }
+    }
+
+    suspend fun runDesignTeamWithFailover(
+        primaryBaseUrl: String,
+        secondaryBaseUrl: String,
+        preferSecondary: Boolean,
+        prompt: String,
+        agentIds: List<String>? = null,
+        preferredFramework: String = "google_adk",
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendDesignTeamResponse> {
+        val candidates = buildFailoverOrder(primaryBaseUrl, secondaryBaseUrl, preferSecondary)
+        if (candidates.isEmpty()) {
+            return BackendApiResult.Failure("No valid HTTPS backend configured.")
+        }
+        val payload = JSONObject().apply {
+            put("prompt", prompt.trim())
+            put("preferredFramework", preferredFramework)
+            if (!agentIds.isNullOrEmpty()) {
+                val arr = org.json.JSONArray()
+                agentIds.forEach { arr.put(it) }
+                put("agentIds", arr)
+            }
+        }
+        var lastFailure: BackendApiResult.Failure? = null
+        for ((idx, base) in candidates.withIndex()) {
+            when (val res = executeJsonRequest("POST", base, PATH_DESIGN_RUN, payload, null, timeoutMs)) {
+                is BackendApiResult.Success -> {
+                    val json = res.data
+                    val cardsArr = json.optJSONArray("designs") ?: org.json.JSONArray()
+                    val cards = buildList {
+                        for (i in 0 until cardsArr.length()) {
+                            val obj = cardsArr.optJSONObject(i) ?: continue
+                            add(
+                                BackendDesignCardDto(
+                                    id = obj.optString("id", "des_$i"),
+                                    agentId = obj.optString("agentId", "designer_agent"),
+                                    agentName = obj.optString("agentName", "Design Agent"),
+                                    urduLabel = obj.optString("urduLabel", "ڈیزائن ایجنٹ"),
+                                    category = obj.optString("category", "visual"),
+                                    title = obj.optString("title", "Design"),
+                                    summary = obj.optString("summary", ""),
+                                    assetPrompt = obj.optString("assetPrompt", ""),
+                                    specJson = obj.optString("specJson", "{}"),
+                                    copyText = obj.optString("copyText", ""),
+                                    mode = obj.optString("mode", "adk_blueprint")
+                                )
+                            )
+                        }
+                    }
+                    val errsArr = json.optJSONArray("errors")
+                    val errText = if (errsArr != null && errsArr.length() > 0) {
+                        (0 until errsArr.length()).mapNotNull { errsArr.optString(it).takeIf(String::isNotBlank) }.joinToString(" | ")
+                    } else ""
+                    return BackendApiResult.Success(
+                        data = BackendDesignTeamResponse(
+                            ok = json.optBoolean("ok", cards.isNotEmpty()),
+                            frameworkUsed = json.optString("frameworkUsed", preferredFramework),
+                            coreModel = json.optString("coreModel", "models/gemini-3.5-flash-lite"),
+                            usedFailover = idx > 0 || json.optBoolean("usedFailover", false),
+                            switchoverNote = json.optString("switchoverNote", ""),
+                            errorNote = errText,
+                            spokenSummary = json.optString("spokenSummary", ""),
+                            cards = cards,
+                            servedByBaseUrl = base
+                        ),
+                        httpCode = res.httpCode,
+                        latencyMs = res.latencyMs
+                    )
+                }
+                is BackendApiResult.Failure -> {
+                    lastFailure = res
+                    if (!shouldFailoverOnFailure(res)) {
+                        return res
+                    }
+                }
+            }
+        }
+        return lastFailure ?: BackendApiResult.Failure("All backend servers failed for design team.")
     }
 
     suspend fun fetchServerConfig(

@@ -268,6 +268,14 @@ class WorkflowStateMachineEngine {
         )
     }
 
+    fun updateWorkersList(workers: List<WorkflowWorkerNode>) {
+        val cur = _activeWorkflow.value
+        _activeWorkflow.value = cur.copy(
+            workers = workers,
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
     fun dismissBanner() {
         _isBannerDismissed.value = true
     }
