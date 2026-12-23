@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
@@ -177,6 +179,7 @@ fun RaniVoiceStageScreen(
     onFlipCamera: () -> Unit,
     onAnalyzeVisualNow: () -> Unit,
     onInspectObjectNow: () -> Unit,
+    onSendFrameToChat: () -> Unit = {},
     onInterruptSpeech: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -190,7 +193,7 @@ fun RaniVoiceStageScreen(
     val focus = when {
         !activeInAppUrl.isNullOrBlank() -> StageFocus.IN_APP_WEB
         inlineImageOverlay != null -> StageFocus.IMAGE_RESULT
-        isLiveCallActive && ((isCameraShareEnabled && hasCameraPermission) || isScreenShareEnabled) -> StageFocus.LIVE_VIDEO_FEED
+        (isCameraShareEnabled && hasCameraPermission) || isScreenShareEnabled -> StageFocus.LIVE_VIDEO_FEED
         isLiveSearching || liveSearchResult != null || !liveSearchError.isNullOrBlank() -> StageFocus.SEARCH_RESULT
         unseenTopTask != null -> StageFocus.UNSEEN_TASK_RESULT
         else -> StageFocus.CONVERSATION
@@ -363,6 +366,7 @@ fun RaniVoiceStageScreen(
                             onFlipCamera = onFlipCamera,
                             onAnalyzeVisualNow = onAnalyzeVisualNow,
                             onInspectObjectNow = onInspectObjectNow,
+                            onSendFrameToChat = onSendFrameToChat,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -395,6 +399,7 @@ fun RaniVoiceStageScreen(
                         ConversationVoiceStage(
                             assistantText = assistantText,
                             userCaption = userCaption,
+                            recentMessages = recentMessages,
                             micLevel = micLevel,
                             isSpeaking = isSpeaking,
                             isListening = !isMuted && (isStreamingAudio || streamState == LiveStreamState.CONNECTED_STREAMING || isLiveCallActive),
@@ -416,6 +421,7 @@ fun RaniVoiceStageScreen(
 private fun ConversationVoiceStage(
     assistantText: String,
     userCaption: String,
+    recentMessages: List<VoiceMessageEntity>,
     micLevel: Float,
     isSpeaking: Boolean,
     isListening: Boolean,
@@ -429,6 +435,15 @@ private fun ConversationVoiceStage(
     val context = LocalContext.current
     var copied by remember(assistantText) { mutableStateOf(false) }
     val links = remember(assistantText) { extractSafeUrlsFromText(assistantText) }
+    // Show the latest sent image/screen directly inside the chat box
+    val latestInlineImageMessage = remember(recentMessages) {
+        recentMessages.firstOrNull { !it.imagePath.isNullOrBlank() }
+    }
+    val latestInlineBitmap = remember(latestInlineImageMessage?.imagePath) {
+        val path = latestInlineImageMessage?.imagePath
+        if (path.isNullOrBlank()) null
+        else runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+    }
 
     val transition = rememberInfiniteTransition(label = "voiceOrb")
     val breath by transition.animateFloat(
@@ -453,10 +468,11 @@ private fun ConversationVoiceStage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // Calm Claude/ChatGPT-style breathing orb
+        // Calm Claude/ChatGPT-style breathing orb (compact when inline image is inside chat)
+        val orbSize = if (latestInlineBitmap != null) 78.dp else 118.dp
         Box(
             modifier = Modifier
-                .size(132.dp)
+                .size(orbSize)
                 .scale(orbScale)
                 .clip(CircleShape)
                 .background(
@@ -518,11 +534,42 @@ private fun ConversationVoiceStage(
                         .padding(start = 20.dp, end = 20.dp, top = 50.dp, bottom = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (latestInlineBitmap != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF0A0818))
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Image(
+                                bitmap = latestInlineBitmap.asImageBitmap(),
+                                contentDescription = latestInlineImageMessage?.text ?: "Sent image in chat",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 140.dp, max = 230.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .testTag("chat_inline_sent_image")
+                            )
+                            latestInlineImageMessage?.actionBadge?.takeIf { it.isNotBlank() }?.let { badge ->
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ElectricCyan,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
                     Text(
                         text = errorMessage ?: assistantText,
                         style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 23.sp,
-                            lineHeight = 33.sp,
+                            fontSize = if (latestInlineBitmap != null) 19.sp else 22.sp,
+                            lineHeight = if (latestInlineBitmap != null) 28.sp else 32.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         color = if (errorMessage != null) LotusCoral else Color(0xFFF6F5FC)
@@ -854,6 +901,7 @@ private fun FullWidthLiveVideoFeed(
     onFlipCamera: () -> Unit,
     onAnalyzeVisualNow: () -> Unit,
     onInspectObjectNow: () -> Unit,
+    onSendFrameToChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -920,8 +968,17 @@ private fun FullWidthLiveVideoFeed(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Button(
+                onClick = onSendFrameToChat,
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = MidnightIndigo),
+                modifier = Modifier.height(48.dp).testTag("live_feed_send_to_chat_button")
+            ) {
+                Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Chat", fontWeight = FontWeight.Bold)
+            }
             Button(
                 onClick = onAnalyzeVisualNow,
                 colors = ButtonDefaults.buttonColors(containerColor = NeonViolet, contentColor = Color.White),

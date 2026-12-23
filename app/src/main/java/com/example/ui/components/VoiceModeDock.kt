@@ -21,13 +21,21 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
+import androidx.compose.material.icons.automirrored.rounded.StopScreenShare
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -45,8 +53,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.service.LiveStreamState
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.ElectricCyan
@@ -56,10 +66,9 @@ import com.example.ui.theme.MidnightIndigo
 import com.example.ui.theme.NeonViolet
 
 /**
- * Clean Claude/ChatGPT Voice Mode bottom dock containing ONLY three buttons:
- * 1. Mic (Left)
- * 2. Live Call (Center hero)
- * 3. Recording (Right)
+ * Voice Mode bottom dock with 7 clear controls:
+ * - Upper compact utility strip: Speaker, Camera, Screen Share, and Send Image/File
+ * - Lower primary voice row: Mic, Live Call (hero), and Recording
  */
 @Composable
 fun VoiceModeDock(
@@ -69,9 +78,16 @@ fun VoiceModeDock(
     isLiveCallActive: Boolean,
     isRecording: Boolean,
     recordingSeconds: Int,
+    speakerphoneEnabled: Boolean,
+    isCameraShareEnabled: Boolean,
+    isScreenShareEnabled: Boolean,
     onMicClick: () -> Unit,
     onLiveCallClick: () -> Unit,
     onRecordClick: () -> Unit,
+    onSpeakerClick: () -> Unit,
+    onCameraClick: () -> Unit,
+    onScreenShareClick: () -> Unit,
+    onAttachClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val micListening = !isMuted && (isStreamingAudio || streamState == LiveStreamState.CONNECTED_STREAMING)
@@ -97,83 +113,198 @@ fun VoiceModeDock(
         1f
     }
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Mic Button
-        DockCircleButton(
-            icon = if (isMuted || !micListening) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-            label = when {
-                !isMuted && micListening -> "Mic On"
-                else -> "Mic"
-            },
-            contentDescription = if (isMuted || !micListening) "Turn microphone on" else "Mute microphone",
-            size = 64.dp,
-            iconSize = 28.dp,
-            containerColor = if (micListening) Color(0xFF10343B) else Color(0xFF1A1829),
-            borderColor = if (micListening) EmeraldSuccess.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
-            iconTint = if (micListening) EmeraldSuccess else Color(0xFFF3F2F8),
-            pulseScale = 1f,
-            testTag = "dock_mic_button",
-            onClick = onMicClick
-        )
-
-        // 2. Live Call Button (Center Hero)
-        val callBrush = if (isLiveCallActive) {
-            Brush.linearGradient(listOf(CrimsonAlert, Color(0xFFB91C1C)))
-        } else {
-            Brush.linearGradient(listOf(ElectricCyan, NeonViolet))
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
+        // Upper Utility Strip: Speaker, Camera, Screen Share, Send Image/File
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF131126).copy(alpha = 0.96f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
                 modifier = Modifier
-                    .size(78.dp)
-                    .scale(if (isLiveCallActive) pulse else 1f)
-                    .clip(CircleShape)
-                    .background(callBrush)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true, color = Color.White),
-                        onClick = onLiveCallClick
-                    )
-                    .testTag("dock_live_call_button"),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (isLiveCallActive) Icons.Rounded.CallEnd else Icons.Rounded.GraphicEq,
-                    contentDescription = if (isLiveCallActive) "End live call" else "Start live call",
-                    tint = if (isLiveCallActive) Color.White else MidnightIndigo,
-                    modifier = Modifier.size(34.dp)
+                DockUtilityChip(
+                    icon = if (speakerphoneEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Hearing,
+                    label = if (speakerphoneEnabled) "Speaker" else "Earpiece",
+                    contentDescription = if (speakerphoneEnabled) "Switch from speaker to earpiece" else "Turn speakerphone on",
+                    active = speakerphoneEnabled,
+                    activeColor = ElectricCyan,
+                    testTag = "dock_speaker_button",
+                    onClick = onSpeakerClick,
+                    modifier = Modifier.weight(1f)
+                )
+                DockUtilityChip(
+                    icon = if (isCameraShareEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                    label = if (isCameraShareEnabled) "Cam ON" else "Camera",
+                    contentDescription = if (isCameraShareEnabled) "Turn camera off" else "Turn camera on",
+                    active = isCameraShareEnabled,
+                    activeColor = EmeraldSuccess,
+                    testTag = "dock_camera_button",
+                    onClick = onCameraClick,
+                    modifier = Modifier.weight(1f)
+                )
+                DockUtilityChip(
+                    icon = if (isScreenShareEnabled) {
+                        Icons.AutoMirrored.Rounded.StopScreenShare
+                    } else {
+                        Icons.AutoMirrored.Rounded.ScreenShare
+                    },
+                    label = if (isScreenShareEnabled) "Sharing" else "Screen",
+                    contentDescription = if (isScreenShareEnabled) "Stop screen share" else "Start screen share",
+                    active = isScreenShareEnabled,
+                    activeColor = NeonViolet,
+                    testTag = "dock_screen_share_button",
+                    onClick = onScreenShareClick,
+                    modifier = Modifier.weight(1f)
+                )
+                DockUtilityChip(
+                    icon = Icons.Rounded.AttachFile,
+                    label = "Send",
+                    contentDescription = "Send image, screen snapshot, or file to chat",
+                    active = false,
+                    activeColor = LotusCoral,
+                    testTag = "dock_attach_media_button",
+                    onClick = onAttachClick,
+                    modifier = Modifier.weight(1f)
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = if (isLiveCallActive) "End Call" else "Live Call",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isLiveCallActive) LotusCoral else Color(0xFFF3F2F8)
-            )
         }
 
-        // 3. Recording Button
-        DockCircleButton(
-            icon = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
-            label = if (isRecording) recTimer else "Record",
-            contentDescription = if (isRecording) "Stop audio recording" else "Start audio recording",
-            size = 64.dp,
-            iconSize = if (isRecording) 28.dp else 26.dp,
-            containerColor = if (isRecording) Color(0xFF42121A) else Color(0xFF1A1829),
-            borderColor = if (isRecording) CrimsonAlert else Color.White.copy(alpha = 0.16f),
-            iconTint = if (isRecording) Color(0xFFFF6B6B) else CrimsonAlert.copy(alpha = 0.9f),
-            pulseScale = if (isRecording) pulse else 1f,
-            testTag = "dock_record_button",
-            onClick = onRecordClick
-        )
+        // Primary Voice Row: Mic, Live Call, Record
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 1. Mic Button
+            DockCircleButton(
+                icon = if (isMuted || !micListening) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                label = if (!isMuted && micListening) "Mic On" else "Mic",
+                contentDescription = if (isMuted || !micListening) "Turn microphone on" else "Mute microphone",
+                size = 60.dp,
+                iconSize = 26.dp,
+                containerColor = if (micListening) Color(0xFF10343B) else Color(0xFF1A1829),
+                borderColor = if (micListening) EmeraldSuccess.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
+                iconTint = if (micListening) EmeraldSuccess else Color(0xFFF3F2F8),
+                pulseScale = 1f,
+                testTag = "dock_mic_button",
+                onClick = onMicClick
+            )
+
+            // 2. Live Call Button (Center Hero)
+            val callBrush = if (isLiveCallActive) {
+                Brush.linearGradient(listOf(CrimsonAlert, Color(0xFFB91C1C)))
+            } else {
+                Brush.linearGradient(listOf(ElectricCyan, NeonViolet))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .scale(if (isLiveCallActive) pulse else 1f)
+                        .clip(CircleShape)
+                        .background(callBrush)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = true, color = Color.White),
+                            onClick = onLiveCallClick
+                        )
+                        .testTag("dock_live_call_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isLiveCallActive) Icons.Rounded.CallEnd else Icons.Rounded.GraphicEq,
+                        contentDescription = if (isLiveCallActive) "End live call" else "Start live call",
+                        tint = if (isLiveCallActive) Color.White else MidnightIndigo,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (isLiveCallActive) "End Call" else "Live Call",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isLiveCallActive) LotusCoral else Color(0xFFF3F2F8),
+                    maxLines = 1
+                )
+            }
+
+            // 3. Recording Button
+            DockCircleButton(
+                icon = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
+                label = if (isRecording) recTimer else "Record",
+                contentDescription = if (isRecording) "Stop audio recording" else "Start audio recording",
+                size = 60.dp,
+                iconSize = if (isRecording) 26.dp else 24.dp,
+                containerColor = if (isRecording) Color(0xFF42121A) else Color(0xFF1A1829),
+                borderColor = if (isRecording) CrimsonAlert else Color.White.copy(alpha = 0.16f),
+                iconTint = if (isRecording) Color(0xFFFF6B6B) else CrimsonAlert.copy(alpha = 0.9f),
+                pulseScale = if (isRecording) pulse else 1f,
+                testTag = "dock_record_button",
+                onClick = onRecordClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun DockUtilityChip(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    active: Boolean,
+    activeColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (active) activeColor.copy(alpha = 0.18f) else Color.Transparent,
+        border = if (active) BorderStroke(1.dp, activeColor.copy(alpha = 0.65f)) else null,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .height(52.dp)
+            .padding(horizontal = 2.dp)
+            .testTag(testTag)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) activeColor else Color(0xFFDAD7E8),
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                color = if (active) activeColor else Color(0xFFCBC8DE),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -213,12 +344,13 @@ private fun DockCircleButton(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Medium,
-            color = Color(0xFFDAD7E8)
+            color = Color(0xFFDAD7E8),
+            maxLines = 1
         )
     }
 }

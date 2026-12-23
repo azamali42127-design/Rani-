@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -281,6 +282,7 @@ private fun RaniAppRoot(
     var showPermissionDialog by remember { mutableStateOf(false) }
     var showAuthDialog by remember { mutableStateOf(false) }
     var showMenuSheet by remember { mutableStateOf(false) }
+    var showAttachChooserDialog by remember { mutableStateOf(false) }
     var showRoomPanel by remember { mutableStateOf(false) }
     var showActionsBox by remember { mutableStateOf(false) }
     var showUnifiedSettings by remember { mutableStateOf(false) }
@@ -387,6 +389,35 @@ private fun RaniAppRoot(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         viewModel.startScreenShareWithPermission(result.resultCode, result.data)
+    }
+
+    val cameraInlinePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setCameraShareEnabled(true)
+            viewModel.navigateTo(NavDestination.VOICE)
+        } else {
+            val honestMsg = "Honestly sir, Camera permission was denied so I cannot show the live camera feed. You can allow it in Settings anytime."
+            showAuthSnackbar(honestMsg)
+            viewModel.speakText(honestMsg)
+        }
+    }
+
+    val pickChatPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.sendPhotoUriToChat(uri)
+        }
+    }
+
+    val pickChatFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.sendFileUriToChat(uri)
+        }
     }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
@@ -750,6 +781,57 @@ private fun RaniAppRoot(
                 )
             }
 
+            if (showAttachChooserDialog) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showAttachChooserDialog = false },
+                    title = { Text("Send directly to Chat") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Choose what to send inside the chat box so Rani can see it and answer:")
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    showAttachChooserDialog = false
+                                    pickChatPhotoLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("attach_pick_photo_button")
+                            ) {
+                                Text("Photo from Gallery")
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    showAttachChooserDialog = false
+                                    pickChatFileLauncher.launch(arrayOf("*/*"))
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("attach_pick_file_button")
+                            ) {
+                                Text("File / PDF / Document")
+                            }
+                            if (isCameraShareEnabled || isScreenShareEnabled) {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = {
+                                        showAttachChooserDialog = false
+                                        viewModel.sendCurrentScreenOrCameraToChat()
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("attach_capture_live_frame_button")
+                                ) {
+                                    Text(if (isCameraShareEnabled) "Send Current Camera Frame" else "Send Current Screen")
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = { showAttachChooserDialog = false }
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                )
+            }
+
             pendingBigAction?.let { approval ->
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { viewModel.dismissPendingBigAction() },
@@ -795,6 +877,9 @@ private fun RaniAppRoot(
                             isLiveCallActive = isLiveCallActive,
                             isRecording = isRecordingAudio,
                             recordingSeconds = recordingSeconds,
+                            speakerphoneEnabled = speakerphoneEnabled,
+                            isCameraShareEnabled = isCameraShareEnabled,
+                            isScreenShareEnabled = isScreenShareEnabled,
                             onMicClick = { requestMicAndRun(PendingMicAction.CONTINUOUS_STREAM) },
                             onLiveCallClick = {
                                 if (isLiveCallActive) {
@@ -809,7 +894,37 @@ private fun RaniAppRoot(
                                 } else {
                                     requestMicAndRun(PendingMicAction.RECORD_AUDIO)
                                 }
-                            }
+                            },
+                            onSpeakerClick = { viewModel.toggleSpeakerphone(!speakerphoneEnabled) },
+                            onCameraClick = {
+                                if (isCameraShareEnabled) {
+                                    viewModel.setCameraShareEnabled(false)
+                                } else {
+                                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        viewModel.setCameraShareEnabled(true)
+                                        viewModel.navigateTo(NavDestination.VOICE)
+                                    } else {
+                                        cameraInlinePermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                }
+                            },
+                            onScreenShareClick = {
+                                if (isScreenShareEnabled) {
+                                    viewModel.stopScreenShare()
+                                } else {
+                                    val projectionManager = context.getSystemService(MediaProjectionManager::class.java)
+                                    if (projectionManager != null) {
+                                        screenShareLauncher.launch(projectionManager.createScreenCaptureIntent())
+                                    } else {
+                                        showAuthSnackbar("Screen share is not available on this device.")
+                                    }
+                                }
+                            },
+                            onAttachClick = { showAttachChooserDialog = true }
                         )
                     }
                 ) { innerPadding ->
@@ -956,6 +1071,7 @@ private fun RaniAppRoot(
                                     onFlipCamera = { viewModel.flipLiveCallCamera() },
                                     onAnalyzeVisualNow = { viewModel.analyzeSharedCameraOrScreenNow() },
                                     onInspectObjectNow = { viewModel.inspectLiveObjectNow() },
+                                    onSendFrameToChat = { viewModel.sendCurrentScreenOrCameraToChat() },
                                     onInterruptSpeech = { viewModel.interruptSpeechNow() }
                                 )
 

@@ -1431,5 +1431,21 @@ class ExampleUnitTest {
         assertTrue(corePrompt.contains("नेटवर्क में दिक्कत है"))
         assertTrue(corePrompt.contains("आपकी बात साफ़ नहीं आई, कृपया दोबारा बोलिए।"))
     }
+
+    @Test
+    fun strictTruthAndSilenceSmallTalkStartersWork() {
+        val core = com.example.ai.RaniCorePersona.fullCoreSystemInstruction()
+        assertTrue(core.contains("NEVER lie, guess, or pretend"))
+        assertTrue(core.contains("announce it aloud automatically"))
+        assertTrue(core.contains("start friendly short small talk naturally"))
+
+        val ur0 = com.example.ai.RaniCorePersona.silenceSmallTalkLine(RaniLanguage.URDU, 0)
+        val ur1 = com.example.ai.RaniCorePersona.silenceSmallTalkLine(RaniLanguage.URDU, 1)
+        val en0 = com.example.ai.RaniCorePersona.silenceSmallTalkLine(RaniLanguage.ENGLISH, 0)
+        val hi0 = com.example.ai.RaniCorePersona.silenceSmallTalkLine(RaniLanguage.HINDI, 0)
+        assertTrue(ur0.isNotBlank() && ur0 != ur1)
+        assertTrue(en0.contains("quiet", ignoreCase = true))
+        assertTrue(hi0.contains("चुप"))
+    }
 }
 

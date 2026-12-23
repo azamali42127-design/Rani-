@@ -1086,6 +1086,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         masterControllerEngine.setOperatingMode(MasterOperatingMode.ON_DEMAND_AUTO)
         feelingsEngine.setEnabled(false)
         proactiveEngine.setAutoProactiveEnabled(false)
+        startProactiveCompanionLoop()
 
         viewModelScope.launch {
             settings
@@ -3260,6 +3261,298 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         _actionBanner.value = "Live frame captured into Image Studio while call keeps running!"
     }
 
+    // -------------------------------------------------------------------------
+    // Inline Chat Media (Send Photo, File, or Live Screen/Camera into Chat Box)
+    // -------------------------------------------------------------------------
+    fun sendPhotoUriToChat(uri: Uri) {
+        val lang = settings.value.language
+        viewModelScope.launch {
+            val decoded = withContext(Dispatchers.IO) { decodeScaledBitmap(uri, maxDim = 1280) }
+            if (decoded == null) {
+                val msg = when (lang) {
+                    RaniLanguage.URDU -> "سچ بتاؤں سر، یہ تصویر کھل نہیں سکی۔ دوسری تصویر بھیج کر دیکھیں۔"
+                    RaniLanguage.HINDI -> "सच बताऊँ सर, यह तस्वीर लोड नहीं हो सकी। दूसरी तस्वीर भेजकर देखें।"
+                    RaniLanguage.ENGLISH -> "Honestly sir, I could not load that image. Please try another photo."
+                }
+                repository.addVoiceMessage(isUser = false, text = msg, actionBadge = "Image Error")
+                _voiceAiState.value = AiUiState.Error(msg)
+                voiceEngine.speak(msg, lang)
+                return@launch
+            }
+            inspectAndReplyInlineBitmap(
+                bitmap = decoded,
+                userLabel = when (lang) {
+                    RaniLanguage.URDU -> "تصویر بھیجی گئی"
+                    RaniLanguage.HINDI -> "तस्वीर भेजी गई"
+                    RaniLanguage.ENGLISH -> "Sent an image"
+                },
+                badge = "Sent Image"
+            )
+        }
+    }
+
+    fun sendCurrentScreenOrCameraToChat() {
+        val lang = settings.value.language
+        val camBmp = if (_isCameraShareEnabled.value) latestCameraFrameProvider?.invoke() else null
+        val screenBmp = if (RaniScreenShareService.isSharing.value) RaniScreenShareService.latestScreenFrame.value else null
+        val frame = camBmp ?: screenBmp
+        if (frame == null) {
+            val msg = when (lang) {
+                RaniLanguage.URDU -> "سچ بتاؤں سر، ابھی کیمرہ یا اسکرین شیئر سے کوئی تصویر نہیں مل رہی۔ پہلے کیمرہ یا اسکرین شیئر آن کریں۔"
+                RaniLanguage.HINDI -> "सच बताऊँ सर, अभी कैमरा या स्क्रीन शेयर से कोई फ़्रेम नहीं मिल रहा। पहले कैमरा या स्क्रीन शेयर चालू करें।"
+                RaniLanguage.ENGLISH -> "Honestly sir, I cannot see any camera or screen frame right now. Please turn on Camera or Screen Share first."
+            }
+            _actionBanner.value = msg
+            voiceEngine.speak(msg, lang)
+            return
+        }
+        val wasCamera = camBmp != null
+        val safeCopy = frame.copy(Bitmap.Config.ARGB_8888, false)
+        // Return focus straight to the chat box so the snapshot renders inside chat immediately
+        if (wasCamera) _isCameraShareEnabled.value = false else stopScreenShare()
+        viewModelScope.launch {
+            inspectAndReplyInlineBitmap(
+                bitmap = safeCopy,
+                userLabel = if (wasCamera) "کیمرہ فریم بھیجا گیا" else "اسکرین شاٹ بھیجا گیا",
+                badge = if (wasCamera) "Camera Snapshot" else "Screen Snapshot"
+            )
+        }
+    }
+
+    fun sendFileUriToChat(uri: Uri) {
+        val lang = settings.value.language
+        viewModelScope.launch {
+            val resolver = appContext.contentResolver
+            val mime = resolver.getType(uri) ?: "application/octet-stream"
+            if (mime.startsWith("image/")) {
+                sendPhotoUriToChat(uri)
+                return@launch
+            }
+            val fileName = withContext(Dispatchers.IO) {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                } ?: uri.lastPathSegment ?: "file"
+            }
+            val bytes = withContext(Dispatchers.IO) {
+                resolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                val msg = "Honestly sir, I could not read the file \"$fileName\"."
+                repository.addVoiceMessage(isUser = false, text = msg, actionBadge = "File Error")
+                _voiceAiState.value = AiUiState.Error(msg)
+                voiceEngine.speak(msg, lang)
+                return@launch
+            }
+            if (bytes.size > 12 * 1024 * 1024) {
+                val msg = "Honestly sir, \"$fileName\" is larger than 12 MB, so I cannot analyze it directly. Please send a smaller file."
+                repository.addVoiceMessage(isUser = false, text = msg, actionBadge = "File Too Large")
+                _voiceAiState.value = AiUiState.Error(msg)
+                voiceEngine.speak(msg, lang)
+                return@launch
+            }
+            // Show chat stage cleanly
+            _inlineImageOverlay.value = null
+            _activeInAppUrl.value = null
+            _liveSearchResult.value = null
+            _liveSearchError.value = null
+            _isCameraShareEnabled.value = false
+            navigateTo(NavDestination.VOICE)
+            repository.addVoiceMessage(isUser = true, text = "📎 $fileName", actionBadge = "Sent File")
+            _voiceAiState.value = AiUiState.Loading("Reading \"$fileName\"…")
+
+            try {
+                val isOffice = OfficeDocExtractor.isOfficeOrOpenDocument(mime, fileName)
+                val uploadBytes = if (isOffice) {
+                    val extracted = withContext(Dispatchers.Default) {
+                        OfficeDocExtractor.extractReadableText(bytes, fileName)
+                    }
+                    if (extracted.isBlank()) {
+                        val noText = "Honestly sir, I opened \"$fileName\" but could not find readable text inside it."
+                        repository.addVoiceMessage(isUser = false, text = noText, actionBadge = "File Notice")
+                        _voiceAiState.value = AiUiState.Error(noText)
+                        voiceEngine.speak(noText, lang)
+                        return@launch
+                    }
+                    extracted.toByteArray(Charsets.UTF_8)
+                } else bytes
+
+                val analysis = gemini.analyzeDocumentOrImage(
+                    fileName = fileName,
+                    fileBytes = uploadBytes,
+                    mimeType = if (isOffice) "text/plain" else mime,
+                    bitmap = null,
+                    mode = DocumentAnalysisMode.SUMMARIZE,
+                    targetLanguageLabel = lang.nativeName,
+                    userQuestion = "Briefly explain what is inside this file and highlight the key details."
+                )
+                val reply = analysis.summaryOrAnswer.ifBlank { "File read complete, sir." }
+                repository.addVoiceMessage(isUser = false, text = reply, actionBadge = "File Analysis")
+                _voiceAiState.value = AiUiState.Success(reply)
+                voiceEngine.speak(reply, lang)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reason = e.localizedMessage ?: e.javaClass.simpleName
+                val honestErr = "Honestly sir, I could not finish reading \"$fileName\". Reason: $reason"
+                repository.addVoiceMessage(isUser = false, text = honestErr, actionBadge = "File Failed")
+                _voiceAiState.value = AiUiState.Error(honestErr)
+                voiceEngine.speak(honestErr, lang)
+            }
+        }
+    }
+
+    private suspend fun inspectAndReplyInlineBitmap(
+        bitmap: Bitmap,
+        userLabel: String,
+        badge: String
+    ) {
+        val lang = settings.value.language
+        val savedPath = withContext(Dispatchers.IO) {
+            PhoneActionExecutor.saveChatImageFile(appContext, bitmap)
+        }
+        // Clear other overlays so the sent image/screen appears directly inside the chat box
+        _inlineImageOverlay.value = null
+        _activeInAppUrl.value = null
+        _liveSearchResult.value = null
+        _liveSearchError.value = null
+        navigateTo(NavDestination.VOICE)
+
+        repository.addVoiceMessage(
+            isUser = true,
+            text = userLabel,
+            actionBadge = badge,
+            imagePath = savedPath
+        )
+
+        if (!isNetworkConnected.value) {
+            val offlineMsg = when (lang) {
+                RaniLanguage.URDU -> "سچ بتاؤں سر، ابھی انٹرنیٹ بند ہے اس لیے میں اس تصویر کو پڑھ نہیں سکتی۔ نیٹ آتے ہی دوبارہ کوشش کریں۔"
+                RaniLanguage.HINDI -> "सच बताऊँ सर, अभी इंटरनेट बंद है इसलिए मैं इस तस्वीर को देख नहीं सकती। नेट आते ही फिर कोशिश करें।"
+                RaniLanguage.ENGLISH -> "Honestly sir, you're offline right now so I cannot inspect this image yet."
+            }
+            repository.addVoiceMessage(isUser = false, text = offlineMsg, actionBadge = "Offline")
+            _voiceAiState.value = AiUiState.Error(offlineMsg)
+            voiceEngine.speak(offlineMsg, lang)
+            return
+        }
+
+        _voiceAiState.value = AiUiState.Loading("Inspecting sent image…")
+        try {
+            val answer = gemini.inspectVisualFrame(
+                frame = bitmap,
+                prompt = "Sir just sent this image/screen directly into the chat box. Describe clearly what you see, answer anything obvious or helpful, and be 100% honest if anything is blurry or unreadable.",
+                language = lang,
+                liveTranslateTarget = if (settings.value.liveTranslateEnabled) settings.value.liveTranslateTarget else null
+            )
+            repository.addVoiceMessage(
+                isUser = false,
+                text = answer,
+                actionBadge = "Rani Saw $badge"
+            )
+            _voiceAiState.value = AiUiState.Success(answer)
+            voiceEngine.speak(answer, lang)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val quota = QuotaErrorParser.parse(e)
+            if (quota.isQuotaError) {
+                handleQuotaError(quota, _voiceAiState)
+            } else {
+                val reason = e.localizedMessage ?: e.javaClass.simpleName
+                val honestErr = "Honestly sir, I received the image in chat, but analyzing it failed. Reason: $reason"
+                repository.addVoiceMessage(isUser = false, text = honestErr, actionBadge = "Vision Failed")
+                _voiceAiState.value = AiUiState.Error(honestErr)
+                voiceEngine.speak(honestErr, lang)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Proactive Companion Loop: Silence Small-Talk + Camera + Mic Observations
+    // -------------------------------------------------------------------------
+    private fun startProactiveCompanionLoop() {
+        var lastUserActivityMs = System.currentTimeMillis()
+        var lastProactiveSpokenMs = 0L
+        var lastCameraCommentMs = 0L
+        var lastMicSoundCheckMs = 0L
+        var silenceTurnIndex = 0
+
+        viewModelScope.launch {
+            while (true) {
+                delay(5_000L)
+                val now = System.currentTimeMillis()
+                val isCallOrMicActive = _isLiveCallActive.value ||
+                    (isStreamingAudio.value && !isStreamMuted.value)
+                val userBusy = vadSpeechActive.value || liveUserTranscript.value.isNotBlank()
+                if (userBusy) {
+                    lastUserActivityMs = now
+                }
+
+                // Do not interrupt while speaking, recording, or in quota cooldown
+                if (!isCallOrMicActive || isSpeaking.value || isRecordingAudio.value ||
+                    _quotaCooldown.value != null || !isNetworkConnected.value
+                ) {
+                    continue
+                }
+
+                val camFrame = if (_isCameraShareEnabled.value) latestCameraFrameProvider?.invoke() else null
+                val screenFrame = if (RaniScreenShareService.isSharing.value) RaniScreenShareService.latestScreenFrame.value else null
+                val liveFrame = camFrame ?: screenFrame
+
+                // 1. Proactive Camera/Screen commentary (when frame exists and Live WebSocket proactive vision isn't already speaking)
+                val liveSocketActive = liveStreamManager.connectionState.value == LiveStreamState.CONNECTED_STREAMING
+                if (liveFrame != null && !liveSocketActive && proactiveVisionEnabled.value &&
+                    now - lastCameraCommentMs >= 24_000L && now - lastProactiveSpokenMs >= 20_000L
+                ) {
+                    lastCameraCommentMs = now
+                    lastProactiveSpokenMs = now
+                    val lang = settings.value.language
+                    try {
+                        val obs = gemini.inspectVisualFrame(
+                            frame = liveFrame,
+                            prompt = "Comment briefly and naturally (1 short sentence) on what you genuinely see right now. Never invent anything.",
+                            language = lang
+                        )
+                        if (obs.isNotBlank() && !isSpeaking.value) {
+                            repository.addVoiceMessage(isUser = false, text = obs, actionBadge = "Proactive Vision")
+                            voiceEngine.speak(obs, lang)
+                        }
+                    } catch (_: Exception) {
+                        // Silent backoff on transient frame error
+                    }
+                    continue
+                }
+
+                // 2. Ambient mic sound reaction (loud non-speech sound spike)
+                if (micLevel.value >= 0.30f && !vadSpeechActive.value &&
+                    now - lastMicSoundCheckMs >= 45_000L && now - lastProactiveSpokenMs >= 25_000L
+                ) {
+                    lastMicSoundCheckMs = now
+                    lastProactiveSpokenMs = now
+                    val lang = settings.value.language
+                    val micLine = when (lang) {
+                        RaniLanguage.URDU -> "سر، آپ کے مائیک سے کوئی آواز آئی—سب ٹھیک ہے؟ کچھ پوچھنا ہے؟"
+                        RaniLanguage.HINDI -> "सर, आपके माइक से कोई आवाज़ आई—सब ठीक है? कुछ पूछना है?"
+                        RaniLanguage.ENGLISH -> "Sir, I heard a sound from your mic—everything alright?"
+                    }
+                    repository.addVoiceMessage(isUser = false, text = micLine, actionBadge = "Mic Check-in")
+                    voiceEngine.speak(micLine, lang)
+                    continue
+                }
+
+                // 3. Friendly small talk when sir has been quiet for ~30 seconds
+                if (now - lastUserActivityMs >= 30_000L && now - lastProactiveSpokenMs >= 35_000L) {
+                    lastProactiveSpokenMs = now
+                    lastUserActivityMs = now
+                    val lang = settings.value.language
+                    val starter = RaniCorePersona.silenceSmallTalkLine(lang, silenceTurnIndex++)
+                    repository.addVoiceMessage(isUser = false, text = starter, actionBadge = "Proactive Chat")
+                    voiceEngine.speak(starter, lang)
+                }
+            }
+        }
+    }
+
     private fun buildWhatsAppSpokenSummary(lang: RaniLanguage = settings.value.language): String {
         val msgs = whatsappMessages.value
         if (msgs.isEmpty()) {
@@ -3598,6 +3891,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _liveSearchError.value = msg
                 _voiceAiState.value = AiUiState.Error(msg)
+                voiceEngine.speak(msg, lang)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3614,6 +3908,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     _liveSearchError.value = msg
                     _voiceAiState.value = AiUiState.Error(msg)
+                    voiceEngine.speak(msg, lang)
                 }
             } finally {
                 _isLiveSearching.value = false

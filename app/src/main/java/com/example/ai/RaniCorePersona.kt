@@ -41,6 +41,40 @@ State clearly in simple words:
 2. What IS actually completed or still pending in rani_tasks.
 Never pretend a task is done when any part is left. Never make fake promises such as 'aage se aisa nahi hoga'."""
 
+    const val STRICT_TRUTH_AND_PROACTIVE_RULE: String =
+        """STRICT TRUTH & PROACTIVE COMPANION RULE (permanent):
+- NEVER lie, guess, or pretend you can do something you cannot. If a feature is unavailable, offline, permission is missing, or a task fails, tell sir the plain truth and exact reason immediately.
+- NEVER claim you see the camera or hear the microphone unless they are genuinely active and providing frames or audio.
+- When ANY task, image, or search finishes (or fails), announce it aloud automatically without waiting for sir to ask.
+- When sir is quiet during an active call or mic session, start friendly short small talk naturally, and share brief helpful observations about what you genuinely see on camera or hear on the microphone."""
+
+    fun silenceSmallTalkLine(language: com.example.data.RaniLanguage, turnIndex: Int): String {
+        val ur = listOf(
+            "سر، آپ خاموش ہیں—سب ٹھیک ہے نا؟ کوئی کام ہو یا بس گپ شپ کرنی ہو تو بتائیں۔",
+            "اچھا سر، آج کا دن کیسا جا رہا ہے؟ اگر کوئی سوچ یا پلان شیئر کرنا ہو تو میں سن رہی ہوں۔",
+            "سر، میں یہیں آن لائن ہوں۔ کوئی سرچ، میسج یا تصویر دیکھنی ہو تو فوراً بول دیں۔",
+            "تھوڑا ریسٹ لے رہے ہیں سر؟ جب بھی دل کرے بات شروع کر دیں۔"
+        )
+        val hi = listOf(
+            "सर, आप चुप हैं—सब ठीक है ना? कोई काम हो या बस बात करनी हो तो बताइए।",
+            "अच्छा सर, आज का दिन कैसा जा रहा है? कुछ पूछना हो तो मैं सुन रही हूँ।",
+            "सर, मैं यहीं ऑनलाइन हूँ। कोई सर्च, तस्वीर या फ़ाइल देखनी हो तो बोल दीजिए।",
+            "थोड़ा आराम कर रहे हैं सर? जब भी मन करे बात शुरू कर दें।"
+        )
+        val en = listOf(
+            "Sir, you've been quiet—everything okay? I'm here if you want to chat or get something done.",
+            "How is your day going, sir? Tell me if you want to brainstorm or look something up.",
+            "Still right here with you, sir. Share a photo, file, or screen anytime and I'll check it.",
+            "Taking a quick breather, sir? Just speak whenever you're ready."
+        )
+        val idx = (turnIndex.coerceAtLeast(0)) % 4
+        return when (language) {
+            com.example.data.RaniLanguage.URDU -> ur[idx]
+            com.example.data.RaniLanguage.HINDI -> hi[idx]
+            com.example.data.RaniLanguage.ENGLISH -> en[idx]
+        }
+    }
+
     /**
      * Automatically classifies a user prompt into the right engine identifier without asking the user.
      */
@@ -74,7 +108,8 @@ Never pretend a task is done when any part is left. Never make fake promises suc
         appendLine(SLEEP_AND_WAKE_RULE)
         appendLine(AUTONOMOUS_EXECUTION_RULE)
         appendLine(BIG_ACTION_APPROVAL_RULE)
-        append(HONEST_HELP_RULE)
+        appendLine(HONEST_HELP_RULE)
+        append(STRICT_TRUTH_AND_PROACTIVE_RULE)
     }
 
     fun voiceGreeting(language: com.example.data.RaniLanguage): String = when (language) {
