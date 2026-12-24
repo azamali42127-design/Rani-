@@ -126,6 +126,10 @@ import com.example.engine.ToolCallingState
 import com.example.engine.VisionAgentsState
 import com.example.engine.VoiceIntelligenceState
 import com.example.engine.WakeWordState
+import com.example.ai.QuotaCooldownState
+import com.example.engine.EngineDiagnosticReport
+import com.example.engine.EngineErrorAdvisor
+import com.example.ui.components.EngineDiagnosticCard
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.LotusCoral
@@ -296,6 +300,10 @@ fun EnginesHubScreen(
     onSwapTranslateLanguages: () -> Unit = {},
     onTranslateHubSpeechNow: (String, String, String) -> Unit = { _, _, _ -> },
     onTriggerRaniTranslateVoice: () -> Unit = {},
+    engineDiagnostics: Map<String, EngineDiagnosticReport> = emptyMap(),
+    quotaCooldown: QuotaCooldownState? = null,
+    onSendErrorToRani: (EngineDiagnosticReport) -> Unit = {},
+    onClearEngineDiagnostic: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -353,6 +361,23 @@ fun EnginesHubScreen(
                 )
             }
         }
+
+            val tabNames = listOf(
+                "Orchestrator", "Automation", "Monitor", "Wake Word", "Memory",
+                "Voice AI", "6-Agents", "Mobile", "Server", "Recovery",
+                "Agent Mgr", "Tool Call", "Master", "Pipecat", "Vision Agents",
+                "Mastra", "Feelings", "Proactive", "Auto Builder", "Code Agent",
+                "Voice Tools", "Live Translate"
+            )
+            val currentTabTitle = tabNames.getOrElse(selectedEngineTab) { "Engine" }
+            val currentTabDiagnostic = EngineErrorAdvisor.findDiagnosticForTab(selectedEngineTab, engineDiagnostics)
+            EngineDiagnosticCard(
+                engineTitle = currentTabTitle,
+                diagnostic = currentTabDiagnostic,
+                quotaCooldown = quotaCooldown,
+                onSendToRani = onSendErrorToRani,
+                onClear = onClearEngineDiagnostic
+            )
 
         when (selectedEngineTab) {
             0 -> OrchestratorPanel(

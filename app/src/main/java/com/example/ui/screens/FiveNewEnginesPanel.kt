@@ -43,6 +43,10 @@ import com.example.engine.RoomAdminState
 import com.example.engine.RoomLanguage
 import com.example.engine.RoomVoicesState
 import com.example.engine.SecurityGuardState
+import com.example.ai.QuotaCooldownState
+import com.example.engine.EngineDiagnosticReport
+import com.example.engine.EngineErrorAdvisor
+import com.example.ui.components.EngineDiagnosticCard
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.LotusCoral
@@ -78,6 +82,10 @@ fun FiveNewEnginesPanel(
     onSaveAgencyRules: (AgencyRulesConfig) -> Unit,
     onSubmitSupportTicket: (roomId: String, lang: RoomLanguage, message: String) -> Unit,
     onClose: () -> Unit,
+    engineDiagnostics: Map<String, EngineDiagnosticReport> = emptyMap(),
+    quotaCooldown: QuotaCooldownState? = null,
+    onSendErrorToRani: (EngineDiagnosticReport) -> Unit = {},
+    onClearEngineDiagnostic: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
@@ -132,6 +140,21 @@ fun FiveNewEnginesPanel(
             }
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+
+            val activeEngineKey = when (activeTab) {
+                0 -> "security_guard"
+                1 -> "customer_finder"
+                2 -> "customer_dealing"
+                3 -> "room_voices"
+                else -> "room_admin"
+            }
+            EngineDiagnosticCard(
+                engineTitle = EngineErrorAdvisor.titleFor(activeEngineKey),
+                diagnostic = engineDiagnostics[activeEngineKey],
+                quotaCooldown = quotaCooldown,
+                onSendToRani = onSendErrorToRani,
+                onClear = onClearEngineDiagnostic
+            )
 
             when (activeTab) {
                 0 -> SecurityGuardSection(

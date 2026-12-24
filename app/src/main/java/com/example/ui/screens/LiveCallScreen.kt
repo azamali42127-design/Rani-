@@ -135,7 +135,7 @@ fun LiveCallScreen(
     liveTranslateEnabled: Boolean = false,
     liveTranslateSource: String = "Urdu",
     liveTranslateTarget: String = "English",
-    activeLiveModel: String = "gemini-4-live",
+    activeLiveModel: String = "gemini-3.1-flash-live-preview",
     liveFallbackNotice: String? = null,
     bargeInEnabled: Boolean = true,
     bargeInCount: Int = 0,
@@ -435,20 +435,21 @@ fun LiveCallScreen(
                         selectedLeadingIconColor = EmeraldSuccess
                     )
                 )
-                val isGemini4Live = activeLiveModel.startsWith("gemini-4", ignoreCase = true)
+                val isPrimaryLive = activeLiveModel.equals("gemini-3.1-flash-live-preview", ignoreCase = true) ||
+                    activeLiveModel.startsWith("gemini-3.1-flash-live", ignoreCase = true)
                 FilterChip(
                     selected = true,
                     onClick = {},
                     modifier = Modifier.testTag("live_call_model_badge"),
                     label = {
                         Text(
-                            text = if (isGemini4Live) "Gemini 4 Live" else "Backup Live (${activeLiveModel.take(14)})",
+                            text = if (isPrimaryLive) "Gemini 3.1 Live" else "Backup Live (${activeLiveModel.take(14)})",
                             maxLines = 1
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = if (isGemini4Live) Color(0xFF103742) else Color(0xFF3E2216),
-                        selectedLabelColor = if (isGemini4Live) ElectricCyan else Color(0xFFFFD59E)
+                        selectedContainerColor = if (isPrimaryLive) Color(0xFF103742) else Color(0xFF3E2216),
+                        selectedLabelColor = if (isPrimaryLive) ElectricCyan else Color(0xFFFFD59E)
                     )
                 )
                 if (liveTranslateEnabled) {

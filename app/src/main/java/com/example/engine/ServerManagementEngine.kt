@@ -40,11 +40,10 @@ class ServerManagementEngine(
     )
 
     val availableLiveModels = listOf(
-        "gemini-4-live",
-        "gemini-4-live-preview",
-        "gemini-4-live-translate-preview",
+        "gemini-3.1-flash-live-preview",
         "gemini-2.5-flash-native-audio-preview-12-2025",
-        "gemini-3.1-flash-live-preview"
+        "gemini-4-live-preview",
+        "gemini-4-live-translate-preview"
     )
 
     private val defaultTargets = listOf(

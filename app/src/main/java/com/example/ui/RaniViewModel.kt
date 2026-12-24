@@ -117,6 +117,8 @@ import com.example.engine.CustomerDealingState
 import com.example.engine.CustomerFinderEngine
 import com.example.engine.CustomerFinderState
 import com.example.engine.DealRulesConfig
+import com.example.engine.EngineDiagnosticReport
+import com.example.engine.EngineErrorAdvisor
 import com.example.engine.LeadCommunityTarget
 import com.example.engine.RoomAdminEngine
 import com.example.engine.RoomAdminState
@@ -256,8 +258,109 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     private val _errorReports = MutableStateFlow<List<ErrorProblemReport>>(emptyList())
     val errorReports: StateFlow<List<ErrorProblemReport>> = _errorReports.asStateFlow()
 
+    private val _engineDiagnostics = MutableStateFlow<Map<String, EngineDiagnosticReport>>(emptyMap())
+    val engineDiagnostics: StateFlow<Map<String, EngineDiagnosticReport>> = _engineDiagnostics.asStateFlow()
+
+    fun clearEngineDiagnostic(engineId: String) {
+        val norm = EngineErrorAdvisor.normalizeEngineId(engineId)
+        _engineDiagnostics.value = _engineDiagnostics.value.filterKeys {
+            it != engineId && EngineErrorAdvisor.normalizeEngineId(it) != norm
+        }
+    }
+
+    fun askRaniAboutEngineError(report: EngineDiagnosticReport) {
+        viewModelScope.launch {
+            val lang = settings.value.language
+            val chatText = EngineErrorAdvisor.formatForChat(report, lang)
+            val spoken = EngineErrorAdvisor.formatForVoice(report, lang)
+            repository.addVoiceMessage(
+                isUser = false,
+                text = chatText,
+                actionBadge = "${report.errorCodeBadge} • ${report.engineId}"
+            )
+            _actionBanner.value = spoken
+            voiceEngine.speak(spoken, lang)
+            _activeNav.value = NavDestination.VOICE
+        }
+    }
+
+    fun recordEngineDiagnostic(
+        engineId: String,
+        rawError: String,
+        stage: String = "FAILED",
+        notifyRani: Boolean = false,
+        speakNow: Boolean = false,
+        triggerQuotaCooldown: Boolean = true,
+        targetAiState: MutableStateFlow<AiUiState>? = null
+    ): EngineDiagnosticReport {
+        val lang = settings.value.language
+        val cleanRaw = rawError.trim().ifBlank { "Unknown error" }
+        val diag = EngineErrorAdvisor.diagnose(
+            engineId = engineId,
+            rawError = cleanRaw,
+            language = lang,
+            stage = stage
+        )
+        _engineDiagnostics.value = _engineDiagnostics.value + (diag.engineId to diag)
+
+        val now = diag.timestampMs
+        val prev = _errorReports.value
+        val duplicateRecent = prev.firstOrNull()?.let {
+            it.source == diag.engineId && it.detail == cleanRaw.take(1200) && (now - it.timestampMs) < 2_000L
+        } == true
+        if (!duplicateRecent) {
+            val entry = ErrorProblemReport(
+                title = "${diag.engineTitle} • ${diag.errorCodeBadge}",
+                source = diag.engineId,
+                stage = stage,
+                detail = cleanRaw.take(1600),
+                timestampMs = now,
+                problemSummary = diag.problemSummary,
+                whyItHappened = diag.whyItHappened,
+                easySolution = diag.easySolution,
+                isQuotaError = diag.isQuotaError,
+                quotaResumeTimeText = diag.quotaResumeTimeText,
+                quotaResumeAtEpochMs = diag.quotaResumeAtEpochMs
+            )
+            _errorReports.value = (listOf(entry) + prev).take(40)
+        }
+
+        if (diag.isQuotaError && triggerQuotaCooldown) {
+            val quotaInfo = QuotaErrorParser.parseFromText(cleanRaw)
+            if (quotaInfo.isQuotaError && _quotaCooldown.value == null) {
+                handleQuotaError(quotaInfo, targetAiState)
+            }
+        }
+
+        if (notifyRani) {
+            val chatMsg = EngineErrorAdvisor.formatForChat(diag, lang)
+            viewModelScope.launch {
+                repository.addVoiceMessage(
+                    isUser = false,
+                    text = chatMsg,
+                    actionBadge = "error • ${diag.engineId}"
+                )
+            }
+        }
+        if (speakNow) {
+            val spoken = EngineErrorAdvisor.formatForVoice(diag, lang)
+            _actionBanner.value = spoken
+            voiceEngine.speak(spoken, lang)
+        }
+        return diag
+    }
+
     fun recordErrorReport(title: String, source: String, stage: String, detail: String) {
         val cleanDetail = detail.trim().ifBlank { "Unknown error" }
+        val lang = settings.value.language
+        val diag = EngineErrorAdvisor.diagnose(
+            engineId = source,
+            rawError = cleanDetail,
+            language = lang,
+            stage = stage
+        )
+        _engineDiagnostics.value = _engineDiagnostics.value + (diag.engineId to diag)
+
         val now = System.currentTimeMillis()
         val prev = _errorReports.value
         val duplicateRecent = prev.firstOrNull()?.let {
@@ -268,14 +371,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             title = title,
             source = source,
             stage = stage,
-            detail = cleanDetail.take(1200),
-            timestampMs = now
+            detail = cleanDetail.take(1600),
+            timestampMs = now,
+            problemSummary = diag.problemSummary,
+            whyItHappened = diag.whyItHappened,
+            easySolution = diag.easySolution,
+            isQuotaError = diag.isQuotaError,
+            quotaResumeTimeText = diag.quotaResumeTimeText,
+            quotaResumeAtEpochMs = diag.quotaResumeAtEpochMs
         )
         _errorReports.value = (listOf(entry) + prev).take(40)
     }
 
     fun clearErrorReports() {
         _errorReports.value = emptyList()
+        _engineDiagnostics.value = emptyMap()
     }
 
     fun sendDedicatedChatMessage(promptText: String) {
@@ -4121,6 +4231,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             message = initialMsg,
             hasExplicitRetryTime = quotaInfo.hasExplicitRetryTime
         )
+        val diag = EngineErrorAdvisor.diagnose(
+            engineId = if (targetAiState === _studioImageState) "image_studio"
+            else if (targetAiState === _docCoachState) "docs_coach"
+            else if (targetAiState === _agentAiState || targetAiState === _avatarImageState) "agent_orchestration"
+            else "gemini_text",
+            rawError = quotaInfo.rawMessage.ifBlank { initialMsg },
+            language = lang,
+            stage = "QUOTA_429"
+        ).copy(
+            isQuotaError = true,
+            quotaResumeAtEpochMs = resumeAt,
+            quotaResumeTimeText = clock,
+            quotaRemainingSeconds = totalSecs
+        )
+        _engineDiagnostics.value = _engineDiagnostics.value + (diag.engineId to diag)
         _voiceAiState.value = AiUiState.Error(initialMsg)
         targetAiState?.value = AiUiState.Error(initialMsg)
         _actionBanner.value = initialMsg
@@ -4174,16 +4299,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 repository.replaceViralTopics(cleanNiche, topics)
                 _agentAiState.value = AiUiState.Success("${topics.size} वायरल टॉपिक्स तैयार हैं!")
             } catch (e: TimeoutCancellationException) {
-                _agentAiState.value = AiUiState.Error("रिसर्च में समय समाप्त हो गया। कृपया पुनः प्रयास करें।")
+                val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Researcher Agent timed out"
+                val diag = recordEngineDiagnostic("researcher", raw, stage = "TIMEOUT", notifyRani = true, speakNow = true)
+                _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Researcher Agent failed", e)
                 val quota = QuotaErrorParser.parse(e)
                 if (quota.isQuotaError) {
+                    recordEngineDiagnostic("researcher", quota.rawMessage.ifBlank { e.localizedMessage ?: "429 Quota" }, stage = "QUOTA_429", notifyRani = true, speakNow = false, triggerQuotaCooldown = false)
                     handleQuotaError(quota, _agentAiState)
                 } else {
-                    _agentAiState.value = AiUiState.Error(e.localizedMessage ?: "Researcher Agent विफल रहा।")
+                    val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    val diag = recordEngineDiagnostic("researcher", raw, stage = "FAILED", notifyRani = true, speakNow = true)
+                    _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}\n($raw)")
                 }
             }
         }
@@ -4224,16 +4354,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 repository.setLastCompetitorCheckDay(todayKey)
                 _agentAiState.value = AiUiState.Success("आज का कॉम्पिटिटर विश्लेषण पूरा हुआ!")
             } catch (e: TimeoutCancellationException) {
-                _agentAiState.value = AiUiState.Error("कॉम्पिटिटर विश्लेषण में समय समाप्त हो गया।")
+                val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Competitor Agent timed out"
+                val diag = recordEngineDiagnostic("agent_orchestration", raw, stage = "TIMEOUT", notifyRani = true, speakNow = true)
+                _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Competitor Agent failed", e)
                 val quota = QuotaErrorParser.parse(e)
                 if (quota.isQuotaError) {
+                    recordEngineDiagnostic("agent_orchestration", quota.rawMessage.ifBlank { e.localizedMessage ?: "429 Quota" }, stage = "QUOTA_429", notifyRani = true, speakNow = false, triggerQuotaCooldown = false)
                     handleQuotaError(quota, _agentAiState)
                 } else {
-                    _agentAiState.value = AiUiState.Error(e.localizedMessage ?: "Competitor Agent विफल रहा।")
+                    val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    val diag = recordEngineDiagnostic("agent_orchestration", raw, stage = "FAILED", notifyRani = true, speakNow = true)
+                    _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}\n($raw)")
                 }
             }
         }
@@ -4263,16 +4398,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 _selectedAgentIndex.value = 2
                 _agentAiState.value = AiUiState.Success("AI अवतार वीडियो स्क्रिप्ट तैयार है!")
             } catch (e: TimeoutCancellationException) {
-                _agentAiState.value = AiUiState.Error("स्क्रिप्ट जनरेशन में समय समाप्त हो गया।")
+                val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Video Generator timed out"
+                val diag = recordEngineDiagnostic("video_generator", raw, stage = "TIMEOUT", notifyRani = true, speakNow = true)
+                _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Video Generator Agent failed", e)
                 val quota = QuotaErrorParser.parse(e)
                 if (quota.isQuotaError) {
+                    recordEngineDiagnostic("video_generator", quota.rawMessage.ifBlank { e.localizedMessage ?: "429 Quota" }, stage = "QUOTA_429", notifyRani = true, speakNow = false, triggerQuotaCooldown = false)
                     handleQuotaError(quota, _agentAiState)
                 } else {
-                    _agentAiState.value = AiUiState.Error(e.localizedMessage ?: "Video Generator विफल रहा।")
+                    val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    val diag = recordEngineDiagnostic("video_generator", raw, stage = "FAILED", notifyRani = true, speakNow = true)
+                    _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}\n($raw)")
                 }
             }
         }
@@ -4290,16 +4430,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 _avatarPreviewBitmap.value = bmp
                 _avatarImageState.value = AiUiState.Success("अवतार फ़्रेम तैयार है!")
             } catch (e: TimeoutCancellationException) {
-                _avatarImageState.value = AiUiState.Error("अवतार इमेज जनरेशन 60 सेकंड में पूरा नहीं हो सका।")
+                val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Avatar image generation timed out (60s)"
+                val diag = recordEngineDiagnostic("image_studio", raw, stage = "TIMEOUT", notifyRani = true, speakNow = true)
+                _avatarImageState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Avatar image generation failed", e)
                 val quota = QuotaErrorParser.parse(e)
                 if (quota.isQuotaError) {
+                    recordEngineDiagnostic("image_studio", quota.rawMessage.ifBlank { e.localizedMessage ?: "429 Quota" }, stage = "QUOTA_429", notifyRani = true, speakNow = false, triggerQuotaCooldown = false)
                     handleQuotaError(quota, _avatarImageState)
                 } else {
-                    _avatarImageState.value = AiUiState.Error(e.localizedMessage ?: "अवतार फ़्रेम जनरेशन विफल रहा।")
+                    val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    val diag = recordEngineDiagnostic("image_studio", raw, stage = "FAILED", notifyRani = true, speakNow = true)
+                    _avatarImageState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}\n($raw)")
                 }
             }
         }
@@ -4325,16 +4470,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                     settings.value.language
                 )
             } catch (e: TimeoutCancellationException) {
-                _agentAiState.value = AiUiState.Error("वीडियो एडिटिंग प्लान में समय समाप्त हो गया।")
+                val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Video Editing Agent timed out"
+                val diag = recordEngineDiagnostic("agent_orchestration", raw, stage = "TIMEOUT", notifyRani = true, speakNow = true)
+                _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Video Editing Agent failed", e)
                 val quota = QuotaErrorParser.parse(e)
                 if (quota.isQuotaError) {
+                    recordEngineDiagnostic("agent_orchestration", quota.rawMessage.ifBlank { e.localizedMessage ?: "429 Quota" }, stage = "QUOTA_429", notifyRani = true, speakNow = false, triggerQuotaCooldown = false)
                     handleQuotaError(quota, _agentAiState)
                 } else {
-                    _agentAiState.value = AiUiState.Error(e.localizedMessage ?: "Video Editing Agent विफल रहा।")
+                    val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    val diag = recordEngineDiagnostic("agent_orchestration", raw, stage = "FAILED", notifyRani = true, speakNow = true)
+                    _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}\n($raw)")
                 }
             }
         }
@@ -4361,16 +4511,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                     settings.value.language
                 )
             } catch (e: TimeoutCancellationException) {
-                _agentAiState.value = AiUiState.Error("SEO मेटाडेटा तैयार करने में समय समाप्त हो गया।")
+                val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "SEO prep timed out"
+                val diag = recordEngineDiagnostic("agent_orchestration", raw, stage = "TIMEOUT", notifyRani = true, speakNow = true)
+                _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Approval -> AutoUpload prep failed", e)
                 val quota = QuotaErrorParser.parse(e)
                 if (quota.isQuotaError) {
+                    recordEngineDiagnostic("agent_orchestration", quota.rawMessage.ifBlank { e.localizedMessage ?: "429 Quota" }, stage = "QUOTA_429", notifyRani = true, speakNow = false, triggerQuotaCooldown = false)
                     handleQuotaError(quota, _agentAiState)
                 } else {
-                    _agentAiState.value = AiUiState.Error(e.localizedMessage ?: "SEO तैयारी विफल रही।")
+                    val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    val diag = recordEngineDiagnostic("agent_orchestration", raw, stage = "FAILED", notifyRani = true, speakNow = true)
+                    _agentAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}\n($raw)")
                 }
             }
         }
@@ -7177,6 +7332,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.addVoiceMessage(isUser = true, text = clean)
 
+            // Active quota check: NEVER hide quota failure behind "pending hai"
+            val activeQuota = _quotaCooldown.value
+            if (activeQuota != null) {
+                val quotaDiag = recordEngineDiagnostic(
+                    engineId = selectedEngine,
+                    rawError = "429 Quota active until ${activeQuota.resumeTimeText} (${activeQuota.remainingSeconds}s remaining). ${activeQuota.message}",
+                    stage = "QUOTA_429",
+                    notifyRani = true,
+                    speakNow = true,
+                    triggerQuotaCooldown = false
+                )
+                _voiceAiState.value = AiUiState.Error(quotaDiag.problemSummary)
+                return@launch
+            }
+
             // Rule 3: Immediately write to Firestore rani_tasks as 'pending'
             val createResult = taskRepository.createPendingTask(
                 prompt = clean,
@@ -7184,22 +7354,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 requiresApproval = requiresApproval
             )
             createResult.onFailure { err ->
-                val honestErr = "Kaam Firestore rani_tasks mein save nahi ho saka. Wajah: ${err.localizedMessage ?: "Permission/network error"}"
-                recordErrorReport(
-                    title = "Firestore Save Failed",
-                    source = "RaniTaskRepository",
+                val rawErr = err.localizedMessage?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                val diag = recordEngineDiagnostic(
+                    engineId = "firestore",
+                    rawError = rawErr,
                     stage = "QUEUE",
-                    detail = honestErr
+                    notifyRani = true,
+                    speakNow = true
                 )
-                repository.addVoiceMessage(isUser = false, text = honestErr, actionBadge = "Save Failed")
-                _voiceAiState.value = AiUiState.Error(honestErr)
-                voiceEngine.speak(honestErr, settings.value.language)
+                _voiceAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
                 return@launch
             }
 
             val taskId = createResult.getOrNull() ?: return@launch
 
-            // Rule 4: Reply ONLY the truthful pending acknowledgement right away — never block chat/voice
+            // Rule 4: Acknowledge briefly — if any engine fails later, full original error + fix replaces it
             val ack = RaniCorePersona.PENDING_ACK_LINE
             repository.addVoiceMessage(isUser = false, text = ack, actionBadge = "pending • $selectedEngine")
             _voiceAiState.value = AiUiState.Success(ack)
@@ -7353,25 +7522,28 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                     voiceEngine.speak(teamSnap.spokenSummary, settings.value.language)
                 } else {
                     val errText = teamSnap.errorLines.joinToString(" | ").ifBlank { "Tamam team engines fail ho gaye." }
-                    recordErrorReport(
-                        title = "Team Execution Failed",
-                        source = "TeamOrchestrator",
+                    val diag = recordEngineDiagnostic(
+                        engineId = "team_orchestrator",
+                        rawError = errText,
                         stage = "FAILED",
-                        detail = errText
+                        notifyRani = false,
+                        speakNow = false
                     )
                     taskRepository.markTaskFailed(
                         taskId = taskId,
-                        errorMessage = errText,
+                        errorMessage = "${diag.problemSummary} | ${diag.rawError}",
                         serverUsed = "team_parallel(${teamSnap.coreModel})"
                     )
                     announcedUnseenTaskIds.add(taskId)
+                    val chatErr = EngineErrorAdvisor.formatForChat(diag, settings.value.language)
+                    val spokenErr = EngineErrorAdvisor.formatForVoice(diag, settings.value.language)
                     repository.addVoiceMessage(
                         isUser = false,
-                        text = teamSnap.combinedSummary,
-                        actionBadge = "team • failed"
+                        text = chatErr,
+                        actionBadge = "failed • team"
                     )
-                    _actionBanner.value = "Team Error: $errText"
-                    voiceEngine.speak(teamSnap.spokenSummary, settings.value.language)
+                    _actionBanner.value = spokenErr
+                    voiceEngine.speak(spokenErr, settings.value.language)
                 }
                 return@launch
             }
@@ -7830,13 +8002,14 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Rule 7: State honestly WHY it failed — zero empty promises
+                // Full original error + What/Why/Easiest-Solution + exact quota reset time sent to BOTH engine screen AND Rani
                 val exactReason = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-                recordErrorReport(
-                    title = "Background Task Failed",
-                    source = selectedEngine,
+                val diag = recordEngineDiagnostic(
+                    engineId = selectedEngine,
+                    rawError = exactReason,
                     stage = "FAILED",
-                    detail = "$prompt\nError: $exactReason"
+                    notifyRani = false,
+                    speakNow = false
                 )
                 teamOrchestratorEngine.recordOutcome(
                     engineId = selectedEngine,
@@ -7848,27 +8021,30 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                     stage = WorkflowStage.RESPONSE,
                     workerName = "ResponseWorker",
                     status = WorkerStatus.FAILED,
-                    note = exactReason.take(100)
+                    note = "${diag.errorCodeBadge}: ${diag.problemSummary}".take(110)
                 )
                 workflowEngine.transitionStage(
                     stage = WorkflowStage.FAILED,
                     completionPercent = 100,
                     routeLabel = activeServer,
-                    warningOrError = exactReason
+                    warningOrError = "${diag.problemSummary}\n${diag.easySolution}\n(${diag.rawError})"
                 )
                 taskRepository.markTaskFailed(
                     taskId = taskId,
-                    errorMessage = exactReason,
+                    errorMessage = "${diag.problemSummary} | ${diag.rawError}",
                     serverUsed = activeServer
                 )
                 announcedUnseenTaskIds.add(taskId)
+                val chatErr = EngineErrorAdvisor.formatForChat(diag, settings.value.language)
+                val spokenErr = EngineErrorAdvisor.formatForVoice(diag, settings.value.language)
                 repository.addVoiceMessage(
                     isUser = false,
-                    text = "Kaam fail hua, sir. Wajah: $exactReason",
+                    text = chatErr,
                     actionBadge = "failed • $selectedEngine"
                 )
-                _actionBanner.value = "Failed: $exactReason"
-                voiceEngine.speak("Sir, kaam fail hua. Wajah: $exactReason", settings.value.language)
+                _voiceAiState.value = AiUiState.Error("${diag.problemSummary}\n${diag.easySolution}")
+                _actionBanner.value = spokenErr
+                voiceEngine.speak(spokenErr, settings.value.language)
             } finally {
                 // Rule 2: Immediately put the single woken engine back to sleep
                 toolCallingEngine.endOnDemandTool(selectedEngine)

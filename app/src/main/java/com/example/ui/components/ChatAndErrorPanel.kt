@@ -95,7 +95,13 @@ data class ErrorProblemReport(
     val source: String,
     val stage: String,
     val detail: String,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val problemSummary: String = "",
+    val whyItHappened: String = "",
+    val easySolution: String = "",
+    val isQuotaError: Boolean = false,
+    val quotaResumeTimeText: String? = null,
+    val quotaResumeAtEpochMs: Long? = null
 )
 
 sealed interface MessageSegment {
@@ -162,7 +168,13 @@ fun buildFullErrorReportText(reports: List<ErrorProblemReport>): String {
         reports.forEachIndexed { idx, r ->
             appendLine("#${idx + 1} [${fmt.format(Date(r.timestampMs))}] ${r.title}")
             appendLine("Source: ${r.source} | Stage: ${r.stage}")
-            appendLine("Detail: ${r.detail}")
+            if (r.problemSummary.isNotBlank()) appendLine("کیا مسئلہ ہے: ${r.problemSummary}")
+            if (r.whyItHappened.isNotBlank()) appendLine("کیوں ہوا: ${r.whyItHappened}")
+            if (r.easySolution.isNotBlank()) appendLine("حل کیا ہے: ${r.easySolution}")
+            if (r.isQuotaError && !r.quotaResumeTimeText.isNullOrBlank()) {
+                appendLine("کوٹا دوبارہ چالو ہونے کا وقت: ${r.quotaResumeTimeText}")
+            }
+            appendLine("Raw Error: ${r.detail}")
             appendLine()
         }
     }.trim()
@@ -853,6 +865,35 @@ fun RealTimeErrorReportDialog(
                                         color = ElectricCyan,
                                         fontWeight = FontWeight.SemiBold
                                     )
+                                    if (report.isQuotaError && !report.quotaResumeTimeText.isNullOrBlank()) {
+                                        Text(
+                                            text = "کوٹا دوبارہ چالو ہونے کا وقت: ${report.quotaResumeTimeText}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFFFD59E),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (report.problemSummary.isNotBlank()) {
+                                        Text(
+                                            text = "کیا مسئلہ ہے: ${report.problemSummary}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFFFFE5E8)
+                                        )
+                                    }
+                                    if (report.whyItHappened.isNotBlank()) {
+                                        Text(
+                                            text = "کیوں ہوا: ${report.whyItHappened}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFFFFE6BF)
+                                        )
+                                    }
+                                    if (report.easySolution.isNotBlank()) {
+                                        Text(
+                                            text = "حل کیا ہے: ${report.easySolution}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = ElectricCyan
+                                        )
+                                    }
                                     SelectionContainer {
                                         Text(
                                             text = report.detail,

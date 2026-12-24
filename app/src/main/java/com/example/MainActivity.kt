@@ -224,6 +224,7 @@ private fun RaniAppRoot(
     val liveCallCameraLensFacing by viewModel.liveCallCameraLensFacing.collectAsStateWithLifecycle()
     val sharedScreenFrame by viewModel.sharedScreenFrame.collectAsStateWithLifecycle()
     val quotaCooldown by viewModel.quotaCooldown.collectAsStateWithLifecycle()
+    val engineDiagnostics by viewModel.engineDiagnostics.collectAsStateWithLifecycle()
     val studioAttachedImages by viewModel.studioAttachedImages.collectAsStateWithLifecycle()
     val studioGeneratedBitmap by viewModel.studioGeneratedBitmap.collectAsStateWithLifecycle()
     val studioAspectRatio by viewModel.studioAspectRatio.collectAsStateWithLifecycle()
@@ -735,7 +736,14 @@ private fun RaniAppRoot(
                             val ticket = viewModel.roomAdminEngine.processRoomSupportOrQuestion(roomId, "User", lang, msg, msg)
                             showAuthSnackbar("${ticket.status}: ${ticket.raniAnswer.take(80)}")
                         },
-                        onClose = { showFiveEnginesDialog = false }
+                        onClose = { showFiveEnginesDialog = false },
+                        engineDiagnostics = engineDiagnostics,
+                        quotaCooldown = quotaCooldown,
+                        onSendErrorToRani = { diag ->
+                            showFiveEnginesDialog = false
+                            viewModel.askRaniAboutEngineError(diag)
+                        },
+                        onClearEngineDiagnostic = { engineId -> viewModel.clearEngineDiagnostic(engineId) }
                     )
                 }
             }
@@ -1324,6 +1332,8 @@ private fun RaniAgentsHubRoute(
     val assistantToolsState by viewModel.assistantToolsState.collectAsStateWithLifecycle()
     val pendingBigAction by viewModel.pendingBigAction.collectAsStateWithLifecycle()
     val drivingState by viewModel.drivingState.collectAsStateWithLifecycle()
+    val engineDiagnostics by viewModel.engineDiagnostics.collectAsStateWithLifecycle()
+    val quotaCooldown by viewModel.quotaCooldown.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -1509,7 +1519,11 @@ private fun RaniAgentsHubRoute(
                         onSelectTranslateTarget = { tgt -> viewModel.setLiveTranslateTarget(tgt) },
                         onSwapTranslateLanguages = { viewModel.swapLiveTranslateLanguages() },
                         onTranslateHubSpeechNow = { txt, tgt, src -> viewModel.translateSpeechHiUrEnNow(txt, tgt, src) },
-                        onTriggerRaniTranslateVoice = { viewModel.submitVoiceOrTextPrompt("Rani, translate") }
+                        onTriggerRaniTranslateVoice = { viewModel.submitVoiceOrTextPrompt("Rani, translate") },
+                        engineDiagnostics = engineDiagnostics,
+                        quotaCooldown = quotaCooldown,
+                        onSendErrorToRani = { diag -> viewModel.askRaniAboutEngineError(diag) },
+                        onClearEngineDiagnostic = { engineId -> viewModel.clearEngineDiagnostic(engineId) }
                     )
                 }
             } else {
