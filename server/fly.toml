@@ -7,7 +7,7 @@ primary_region = "iad"
 [env]
   NODE_ENV = "production"
   PORT = "8080"
-  RANI_CORE_MODEL = "models/gemini-3.5-flash-lite"
+  RANI_CORE_MODEL = "gemini-3.5-flash-lite"
   FREE_USAGE_BUDGET_REQUESTS = "100000"
   SERVER_MONITOR_DEFAULT_STATE = "sleeping"
   SECONDARY_BACKEND_URL = "https://muhammad-azam-production.up.railway.app"

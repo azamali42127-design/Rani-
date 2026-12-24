@@ -37,8 +37,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "RaniGeminiRepo"
-private const val PRIMARY_MODEL = "models/gemini-3.5-flash-lite"
-private const val FALLBACK_MODEL = "models/gemini-3.5-flash-lite"
+private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
 private fun supportsThinkingLevel(modelName: String): Boolean {
     val normalized = modelName.trim().lowercase().removePrefix("models/")
@@ -1624,9 +1624,9 @@ class RaniGeminiRepository {
             appendLine()
             appendLine(clean)
         }
-        val translatePrimary = modelCache.getOrPut("live_translate_model:models/gemini-3.5-flash-lite") {
+        val translatePrimary = modelCache.getOrPut("live_translate_model:gemini-3.5-flash-lite") {
             Firebase.ai.generativeModel(
-                modelName = "models/gemini-3.5-flash-lite",
+                modelName = "gemini-3.5-flash-lite",
                 generationConfig = generationConfig {
                     maxOutputTokens = if (drivingMode) 256 else 1024
                     thinkingConfig = thinkingConfig {

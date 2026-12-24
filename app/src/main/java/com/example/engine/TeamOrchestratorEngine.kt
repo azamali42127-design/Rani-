@@ -80,7 +80,7 @@ data class TeamRunSnapshot(
     val runId: String = "",
     val rootPrompt: String = "",
     val isRunning: Boolean = false,
-    val coreModel: String = "models/gemini-3.5-flash-lite",
+    val coreModel: String = "gemini-3.5-flash-lite",
     val completionPercent: Int = 0,
     val subTasksTotal: Int = 0,
     val subTasksDone: Int = 0,
@@ -116,7 +116,7 @@ data class TeamWorkerOutput(
  *   plus a concise spoken summary for automatic TTS announcement.
  */
 class TeamOrchestratorEngine(
-    val coreModelName: String = "models/gemini-3.5-flash-lite"
+    val coreModelName: String = "gemini-3.5-flash-lite"
 ) {
     private val statsMap = ConcurrentHashMap<String, EnginePerfStats>()
     private val _snapshot = MutableStateFlow(TeamRunSnapshot(coreModel = coreModelName))

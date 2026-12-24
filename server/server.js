@@ -78,7 +78,7 @@ const SECONDARY_REQUEST_TIMEOUT_MS = 4000;
 const serverConfig = {
   serverRole: SERVER_ROLE,
   activeTextModel: CORE_TASK_MODEL,
-  activeLiveModel: "models/gemini-3.5-flash-lite",
+  activeLiveModel: "gemini-4-live",
   requestTimeoutMs: 5000,
   autoHealthCheckEnabled: true,
   autoFailoverEnabled: true,

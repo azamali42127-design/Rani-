@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 const { DESIGN_AGENT_MAP, buildDesignSpecLocal, detectRequestedDesignAgents } = require("./designAgents");
 
-const ADK_MODEL = process.env.RANI_CORE_MODEL || "models/gemini-3.5-flash-lite";
+const ADK_MODEL = process.env.RANI_CORE_MODEL || "gemini-3.5-flash-lite";
 let adkModulePromise = null;
 
 async function loadAdk() {

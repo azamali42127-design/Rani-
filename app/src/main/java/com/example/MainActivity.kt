@@ -77,6 +77,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.auth.RaniAuthManager
+import com.example.auth.configureAppCheck
 import com.example.auth.toUserProfile
 import com.example.phone.PhoneActionExecutor
 import com.example.ui.NavDestination
@@ -129,6 +130,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        configureAppCheck(this, intent)
 
         if (FirebaseApp.getApps(this).isEmpty()) {
             FirebaseApp.initializeApp(this)

@@ -577,7 +577,7 @@ object RaniFlyBackendClient {
                         data = BackendDesignTeamResponse(
                             ok = json.optBoolean("ok", cards.isNotEmpty()),
                             frameworkUsed = json.optString("frameworkUsed", preferredFramework),
-                            coreModel = json.optString("coreModel", "models/gemini-3.5-flash-lite"),
+                            coreModel = json.optString("coreModel", "gemini-3.5-flash-lite"),
                             usedFailover = idx > 0 || json.optBoolean("usedFailover", false),
                             switchoverNote = json.optString("switchoverNote", ""),
                             errorNote = errText,

@@ -3,7 +3,7 @@ FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8080
-ENV RANI_CORE_MODEL=models/gemini-3.5-flash-lite
+ENV RANI_CORE_MODEL=gemini-3.5-flash-lite
 
 COPY package.json package-lock.json* ./
 RUN npm install --omit=dev --no-audit --no-fund --legacy-peer-deps

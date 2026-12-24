@@ -18,9 +18,9 @@ class TeamOrchestratorEngineTest {
     @Test
     fun defaultCoreTaskModel_isGemini35FlashLite() {
         val state = ServerManagementState()
-        assertEquals("models/gemini-3.5-flash-lite", state.activeTextModel)
+        assertEquals("gemini-3.5-flash-lite", state.activeTextModel)
         val orchestrator = TeamOrchestratorEngine()
-        assertEquals("models/gemini-3.5-flash-lite", orchestrator.coreModelName)
+        assertEquals("gemini-3.5-flash-lite", orchestrator.coreModelName)
     }
 
     @Test

@@ -35,12 +35,12 @@ class CrewRunRequest(BaseModel):
     prompt: str
     agentIds: Optional[List[str]] = None
     processMode: str = "parallel"
-    model: str = "models/gemini-3.5-flash-lite"
+    model: str = "gemini-3.5-flash-lite"
 
 
 @app.get("/health")
 def health():
-    return {"ok": True, "service": "rani-crewai-worker", "model": os.getenv("RANI_CORE_MODEL", "models/gemini-3.5-flash-lite")}
+    return {"ok": True, "service": "rani-crewai-worker", "model": os.getenv("RANI_CORE_MODEL", "gemini-3.5-flash-lite")}
 
 
 @app.post("/run")

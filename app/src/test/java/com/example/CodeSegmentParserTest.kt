@@ -19,7 +19,7 @@ class CodeSegmentParserTest {
             ```
             And the JSON config:
             ```json
-            {"model": "models/gemini-3.5-flash-lite"}
+            {"model": "gemini-3.5-flash-lite"}
             ```
             Done!
         """.trimIndent()
@@ -33,7 +33,7 @@ class CodeSegmentParserTest {
         )
         assertEquals(MessageSegment.TextBlock("And the JSON config:"), segments[2])
         assertEquals(
-            MessageSegment.CodeBlock("json", "{\"model\": \"models/gemini-3.5-flash-lite\"}"),
+            MessageSegment.CodeBlock("json", "{\"model\": \"gemini-3.5-flash-lite\"}"),
             segments[3]
         )
         assertEquals(MessageSegment.TextBlock("Done!"), segments[4])
@@ -58,7 +58,7 @@ class CodeSegmentParserTest {
                     title = "API Model Error",
                     source = "Gemini",
                     stage = "RESPONSE",
-                    detail = "404 model models/gemini-3.5-flash-lite not found",
+                    detail = "404 model gemini-3.5-flash-lite not found",
                     timestampMs = 1_700_000_000_000L
                 )
             )
@@ -66,6 +66,6 @@ class CodeSegmentParserTest {
         assertTrue(report.contains("API Model Error"))
         assertTrue(report.contains("Gemini"))
         assertTrue(report.contains("RESPONSE"))
-        assertTrue(report.contains("404 model models/gemini-3.5-flash-lite not found"))
+        assertTrue(report.contains("404 model gemini-3.5-flash-lite not found"))
     }
 }

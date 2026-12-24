@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { detectRequestedDesignAgents, buildDesignSpecLocal } = require("./designAgents");
 
-const LANGGRAPH_MODEL = process.env.RANI_CORE_MODEL || "models/gemini-3.5-flash-lite";
+const LANGGRAPH_MODEL = process.env.RANI_CORE_MODEL || "gemini-3.5-flash-lite";
 const CHECKPOINT_FILE = path.join(__dirname, ".langgraph_checkpoints.json");
 
 let lgModulePromise = null;

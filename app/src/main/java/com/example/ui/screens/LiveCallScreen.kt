@@ -135,7 +135,7 @@ fun LiveCallScreen(
     liveTranslateEnabled: Boolean = false,
     liveTranslateSource: String = "Urdu",
     liveTranslateTarget: String = "English",
-    activeLiveModel: String = "models/gemini-3.5-flash-lite",
+    activeLiveModel: String = "gemini-4-live",
     liveFallbackNotice: String? = null,
     bargeInEnabled: Boolean = true,
     bargeInCount: Int = 0,

@@ -247,7 +247,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     val activeWorkflow: StateFlow<WorkflowSnapshot> = workflowEngine.activeWorkflow
     val isWorkflowBannerDismissed: StateFlow<Boolean> = workflowEngine.isBannerDismissed
 
-    val teamOrchestratorEngine = TeamOrchestratorEngine(coreModelName = "models/gemini-3.5-flash-lite")
+    val teamOrchestratorEngine = TeamOrchestratorEngine(coreModelName = "gemini-3.5-flash-lite")
     val activeTeamRun: StateFlow<TeamRunSnapshot> = teamOrchestratorEngine.snapshot
 
     val designTeamEngine = DesignTeamEngine()
@@ -365,7 +365,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 designTeamEngine.applyResult(
                     prompt = prompt,
                     frameworkUsed = "google_adk_local_fallback",
-                    coreModel = "models/gemini-3.5-flash-lite",
+                    coreModel = "gemini-3.5-flash-lite",
                     cards = fallbackCards,
                     usedFailover = true,
                     switchoverNote = switchNote,
@@ -8004,7 +8004,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 "translation" -> {
                     val tr = gemini.translateTextWithGemini(cleanPrompt, settings.value.language.nativeName)
-                    TeamWorkerOutput(text = tr, routeLabel = "translation(models/gemini-3.5-flash-lite)")
+                    TeamWorkerOutput(text = tr, routeLabel = "translation(gemini-3.5-flash-lite)")
                 }
                 "local_gemini_fallback" -> {
                     val localReply = gemini.processVoiceCommand(

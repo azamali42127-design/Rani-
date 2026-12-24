@@ -23,7 +23,7 @@ data class DesignTeamState(
     val isRunning: Boolean = false,
     val lastPrompt: String = "",
     val frameworkUsed: String = "google_adk",
-    val coreModel: String = "models/gemini-3.5-flash-lite",
+    val coreModel: String = "gemini-3.5-flash-lite",
     val usedFailover: Boolean = false,
     val switchoverNote: String = "",
     val errorNote: String = "",

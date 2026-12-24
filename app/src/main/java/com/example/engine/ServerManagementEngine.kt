@@ -34,13 +34,13 @@ class ServerManagementEngine(
     val state: StateFlow<ServerManagementState> = _state.asStateFlow()
 
     val availableTextModels = listOf(
-        "models/gemini-3.5-flash-lite",
-        "gemini-2.5-flash",
-        "gemini-3.5-flash-lite"
+        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash"
     )
 
     val availableLiveModels = listOf(
-        "models/gemini-3.5-flash-lite",
+        "gemini-4-live",
         "gemini-4-live-preview",
         "gemini-4-live-translate-preview",
         "gemini-2.5-flash-native-audio-preview-12-2025",

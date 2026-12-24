@@ -2,7 +2,7 @@
 
 const { DESIGN_AGENT_MAP, detectRequestedDesignAgents, buildDesignSpecLocal } = require("./designAgents");
 
-const CREW_MODEL = process.env.RANI_CORE_MODEL || "models/gemini-3.5-flash-lite";
+const CREW_MODEL = process.env.RANI_CORE_MODEL || "gemini-3.5-flash-lite";
 
 /**
  * Validates optional external Python CrewAI sidecar URL (HTTPS public only, zero SSRF).

@@ -121,7 +121,7 @@ test("server config sync validates HTTPS secondary URL and blocks localhost/http
 
   const saveOk = await requestJson("POST", "/api/server/config", {
     body: {
-      activeTextModel: "models/gemini-3.5-flash-lite",
+      activeTextModel: "gemini-3.5-flash-lite",
       requestTimeoutMs: 5000,
       autoFailoverEnabled: true,
       secondaryBaseUrl: "https://rani-ai-backup.onrender.com/"
@@ -188,17 +188,17 @@ test("big actions require explicit confirmation while normal actions run automat
   assert.equal(confirmRes.json.approved, true);
 });
 
-test("team orchestrator uses models/gemini-3.5-flash-lite, runs sub-tasks in parallel, keeps engines sleeping, and reports stats", async () => {
+test("team orchestrator uses gemini-3.5-flash-lite, runs sub-tasks in parallel, keeps engines sleeping, and reports stats", async () => {
   const cfgRes = await requestJson("GET", "/api/server/config");
   assert.equal(cfgRes.status, 200);
-  assert.equal(cfgRes.json.config.activeTextModel, "models/gemini-3.5-flash-lite");
+  assert.equal(cfgRes.json.config.activeTextModel, "gemini-3.5-flash-lite");
 
   const runRes = await requestJson("POST", "/api/team/run", {
     body: { prompt: "check code bug and write a summary report and check server health" }
   });
   assert.equal(runRes.status, 200);
   assert.equal(runRes.json.ok, true);
-  assert.equal(runRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.equal(runRes.json.coreModel, "gemini-3.5-flash-lite");
   assert.equal(runRes.json.subTasksTotal, 3);
   assert.equal(runRes.json.subTasksDone, 3);
   assert.equal(runRes.json.subTasksFailed, 0);
@@ -211,7 +211,7 @@ test("team orchestrator uses models/gemini-3.5-flash-lite, runs sub-tasks in par
 
   const statsRes = await requestJson("GET", "/api/team/stats");
   assert.equal(statsRes.status, 200);
-  assert.equal(statsRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.equal(statsRes.json.coreModel, "gemini-3.5-flash-lite");
   assert.ok(statsRes.json.engineStats.length >= 2);
 });
 
@@ -258,7 +258,7 @@ test("team orchestrator auto-switches on error/timeout and penalizes stalled eng
 test("Google ADK runs gift design smoke test and all 4 design agents in parallel, then sleeps them", async () => {
   const statusRes = await requestJson("GET", "/api/frameworks/status");
   assert.equal(statusRes.status, 200);
-  assert.equal(statusRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.equal(statusRes.json.coreModel, "gemini-3.5-flash-lite");
   assert.equal(statusRes.json.designAgents.length, 4);
   assert.ok(statusRes.json.designAgents.every((a) => a.state === "sleeping"));
 
@@ -269,7 +269,7 @@ test("Google ADK runs gift design smoke test and all 4 design agents in parallel
   assert.equal(giftRes.status, 200);
   assert.equal(giftRes.json.ok, true);
   assert.equal(giftRes.json.frameworkUsed, "google_adk");
-  assert.equal(giftRes.json.coreModel, "models/gemini-3.5-flash-lite");
+  assert.equal(giftRes.json.coreModel, "gemini-3.5-flash-lite");
   assert.equal(giftRes.json.agentsSleepingAfter, true);
   assert.ok(giftRes.json.designs.some((d) => d.agentId === "gift_agent"));
   assert.ok(giftRes.json.designs[0].copyText.length > 40);
@@ -331,25 +331,25 @@ test("tri-framework router auto-switches on failure and LangGraph resumes from s
 
 test("model update triggers auto-redeploy report and /api/server/redeploy works", async () => {
   const changeRes = await requestJson("POST", "/api/server/config", {
-    body: { activeTextModel: "models/gemini-3.5-flash-lite-canary" }
+    body: { activeTextModel: "gemini-3.5-flash-lite-canary" }
   });
   assert.equal(changeRes.status, 200);
   assert.equal(changeRes.json.modelChanged, true);
   assert.ok(changeRes.json.autoRedeploy);
-  assert.equal(changeRes.json.autoRedeploy.model, "models/gemini-3.5-flash-lite-canary");
+  assert.equal(changeRes.json.autoRedeploy.model, "gemini-3.5-flash-lite-canary");
   assert.ok(Array.isArray(changeRes.json.autoRedeploy.services));
   assert.ok(changeRes.json.autoRedeploy.services.length >= 3);
 
   // Restore primary model
   const restoreRes = await requestJson("POST", "/api/server/config", {
-    body: { activeTextModel: "models/gemini-3.5-flash-lite" }
+    body: { activeTextModel: "gemini-3.5-flash-lite" }
   });
   assert.equal(restoreRes.status, 200);
   assert.equal(restoreRes.json.modelChanged, true);
 
   // Manual redeploy endpoint and status readback
   const redeployRes = await requestJson("POST", "/api/server/redeploy", {
-    body: { reason: "test_verification", model: "models/gemini-3.5-flash-lite" }
+    body: { reason: "test_verification", model: "gemini-3.5-flash-lite" }
   });
   assert.equal(redeployRes.status, 200);
   assert.equal(redeployRes.json.ok, true);

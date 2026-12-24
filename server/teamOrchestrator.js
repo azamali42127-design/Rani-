@@ -2,7 +2,7 @@
 
 const crypto = require("node:crypto");
 
-const CORE_TASK_MODEL = "models/gemini-3.5-flash-lite";
+const CORE_TASK_MODEL = "gemini-3.5-flash-lite";
 
 const BACKUP_MATRIX = Object.freeze({
   google_search: ["server_management", "master_controller"],

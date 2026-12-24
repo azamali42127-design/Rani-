@@ -34,7 +34,7 @@ class DesignTeamEngineTest {
         engine.applyResult(
             prompt = "Midnight Neon Room",
             frameworkUsed = "google_adk",
-            coreModel = "models/gemini-3.5-flash-lite",
+            coreModel = "gemini-3.5-flash-lite",
             cards = cards
         )
         assertTrue(engine.state.value.allSleepingAfter)

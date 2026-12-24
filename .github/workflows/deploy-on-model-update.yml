@@ -18,7 +18,7 @@ on:
       core_model:
         description: "Target model ID to deploy across all services"
         required: false
-        default: "models/gemini-3.5-flash-lite"
+        default: "gemini-3.5-flash-lite"
 
 concurrency:
   group: rani-model-redeploy-all
@@ -53,7 +53,7 @@ jobs:
         working-directory: server
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          TARGET_MODEL: ${{ github.event.inputs.core_model || 'models/gemini-3.5-flash-lite' }}
+          TARGET_MODEL: ${{ github.event.inputs.core_model || 'gemini-3.5-flash-lite' }}
         run: |
           flyctl secrets set --stage --app muhammad-azam RANI_CORE_MODEL="$TARGET_MODEL"
           flyctl deploy --remote-only --app muhammad-azam --config fly.toml
@@ -62,7 +62,7 @@ jobs:
         if: ${{ secrets.RAILWAY_REDEPLOY_WEBHOOK_URL != '' }}
         env:
           HOOK_URL: ${{ secrets.RAILWAY_REDEPLOY_WEBHOOK_URL }}
-          TARGET_MODEL: ${{ github.event.inputs.core_model || 'models/gemini-3.5-flash-lite' }}
+          TARGET_MODEL: ${{ github.event.inputs.core_model || 'gemini-3.5-flash-lite' }}
         run: |
           curl -fsS -X POST -H "Content-Type: application/json" \
             -d "{\"model\":\"${TARGET_MODEL}\",\"source\":\"github_actions\"}" \
