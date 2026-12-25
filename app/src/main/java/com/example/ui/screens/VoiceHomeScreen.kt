@@ -131,6 +131,7 @@ fun VoiceHomeScreen(
     liveSearchResult: LiveSearchResult?,
     isLiveSearching: Boolean,
     liveSearchError: String?,
+    liveStreamError: String? = null,
     quotaCooldown: QuotaCooldownState? = null,
     vadSpeechActive: Boolean = false,
     wakeStandbyActive: Boolean = false,
@@ -378,6 +379,11 @@ fun VoiceHomeScreen(
             RaniLanguage.HINDI -> "माइक्रोफ़ोन अनुमति दें"
             RaniLanguage.ENGLISH -> "TAP TO ALLOW MICROPHONE"
             RaniLanguage.URDU -> "مائیکروفون کی اجازت دیں"
+        }
+        streamState == LiveStreamState.ERROR -> when (lang) {
+            RaniLanguage.HINDI -> "लाइव ऑडियो त्रुटि • पुनः प्रयास करें"
+            RaniLanguage.ENGLISH -> "LIVE AUDIO ERROR • TAP TO RETRY"
+            RaniLanguage.URDU -> "لائیو آڈیو ایرر • دوبارہ کوشش کریں"
         }
         streamState == LiveStreamState.WAITING_FOR_NETWORK || !isNetworkConnected ->
             "OFFLINE • AUTO-RECONNECT ARMED ($networkLabel)"
@@ -768,7 +774,7 @@ fun VoiceHomeScreen(
                 }
             }
 
-            if (voiceAiState is AiUiState.Error && quotaCooldown == null) {
+            if ((voiceAiState is AiUiState.Error || streamState == LiveStreamState.ERROR || !liveStreamError.isNullOrBlank()) && quotaCooldown == null) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
@@ -777,7 +783,7 @@ fun VoiceHomeScreen(
                         .padding(top = 10.dp)
                 ) {
                     Text(
-                        text = voiceAiState.message,
+                        text = (voiceAiState as? AiUiState.Error)?.message ?: liveStreamError.orEmpty(),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(12.dp)

@@ -54,7 +54,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,6 +64,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayOutputStream
@@ -99,7 +102,8 @@ class RaniLiveStreamManager(
     private val onBargeInTriggered: () -> Unit = {},
     private val isExternalSpeaking: () -> Boolean = { false },
     private val onModelFallbackNotice: (String) -> Unit = {},
-    private val onTranslateWakeDetected: (String) -> Unit = {}
+    private val onTranslateWakeDetected: (String) -> Unit = {},
+    private val onLiveError: (rawError: String, stage: String) -> Unit = { _, _ -> }
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -213,6 +217,12 @@ class RaniLiveStreamManager(
 
     @Volatile
     private var fallbackNoticeEmittedForSession: Boolean = false
+
+    @Volatile
+    private var useMinimalLiveConfig: Boolean = false
+
+    @Volatile
+    private var sessionConnectStartedMs: Long = 0L
 
     @Volatile
     private var liveTranslateEnabled: Boolean = false
@@ -402,8 +412,14 @@ class RaniLiveStreamManager(
         fallbackModel: String,
         forceFallback: Boolean
     ) {
-        primaryLiveModelOverride = primaryModel.ifBlank { networkConfig.primaryLiveModel }
-        fallbackLiveModelOverride = fallbackModel.ifBlank { networkConfig.fallbackLiveModel }
+        primaryLiveModelOverride = LiveNetworkConfig.coerceLiveAudioModel(
+            primaryModel,
+            LiveNetworkConfig.DEFAULT_LIVE_AUDIO_MODEL
+        )
+        fallbackLiveModelOverride = LiveNetworkConfig.coerceLiveAudioModel(
+            fallbackModel,
+            LiveNetworkConfig.DEFAULT_LIVE_AUDIO_MODEL
+        )
         forceFallbackLiveModel = forceFallback
         if (!forceFallback) {
             fallbackEngagedForSession = false
@@ -526,19 +542,22 @@ class RaniLiveStreamManager(
             return
         }
         if (!hasMicPermission()) {
+            val msg = "Microphone permission is required for live voice audio. Tap 'Allow Microphone'."
             _connectionState.value = LiveStreamState.ERROR
-            _lastError.value = "Microphone permission is required for continuous audio streaming."
+            _lastError.value = msg
+            onLiveError(msg, "MIC_PERMISSION")
             return
         }
         fallbackEngagedForSession = false
         fallbackNoticeEmittedForSession = false
+        useMinimalLiveConfig = false
         _fallbackNotice.value = null
+        _lastError.value = null
         desiredActive = true
         val sess = activeSession
         val currentState = _connectionState.value
         if (sess != null && !sess.isClosed() &&
             (currentState == LiveStreamState.CONNECTED_STREAMING ||
-                currentState == LiveStreamState.CONNECTING ||
                 currentState == LiveStreamState.MUTED)
         ) {
             if (!_isMuted.value) {
@@ -554,11 +573,18 @@ class RaniLiveStreamManager(
                     val gen = sessionGeneration
                     audioSendJob = scope.launch { streamMicrophoneAudio(sess, gen) }
                 }
-                _connectionState.value = LiveStreamState.CONNECTED_STREAMING
+                if (hasStream) {
+                    _connectionState.value = LiveStreamState.CONNECTED_STREAMING
+                }
             }
             return
         }
-        if (currentState == LiveStreamState.CONNECTING && connectionSupervisorJob?.isActive == true) {
+        val connectElapsedMs = now - sessionConnectStartedMs
+        val stillFreshlyConnecting = currentState == LiveStreamState.CONNECTING &&
+            connectionSupervisorJob?.isActive == true &&
+            sessionConnectStartedMs > 0L &&
+            connectElapsedMs < (networkConfig.connectTimeoutMs + 3_000L)
+        if (stillFreshlyConnecting) {
             return
         }
         launchSessionLoop(startImmediate = true)
@@ -644,13 +670,16 @@ class RaniLiveStreamManager(
                 prepareAudioInputLocked()
                 activeMicStream != null
             }
-            if (ready && (audioSendJob == null || audioSendJob?.isActive == false)) {
-                val gen = sessionGeneration
-                audioSendJob = scope.launch { streamMicrophoneAudio(sess, gen) }
+            if (ready) {
+                if (audioSendJob == null || audioSendJob?.isActive == false) {
+                    val gen = sessionGeneration
+                    audioSendJob = scope.launch { streamMicrophoneAudio(sess, gen) }
+                }
+                _connectionState.value = LiveStreamState.CONNECTED_STREAMING
             }
-            _connectionState.value = LiveStreamState.CONNECTED_STREAMING
         } else {
-            _connectionState.value = LiveStreamState.RECONNECTING
+            _lastError.value = null
+            _connectionState.value = LiveStreamState.CONNECTING
             launchSessionLoop(startImmediate = true)
         }
     }
@@ -741,7 +770,7 @@ class RaniLiveStreamManager(
         if (!shouldSwitch) return false
 
         fallbackEngagedForSession = true
-        val notice = "Switched to backup live model, sir — Gemini 4 Live is unavailable or at quota."
+        val notice = "Switched to backup live audio model ($legacyTarget), sir — $currentActive was unavailable."
         _fallbackNotice.value = notice
         _lastError.value = notice
         networkMonitor.recordSessionEvent("FALLBACK", "$currentActive -> $legacyTarget")
@@ -752,13 +781,32 @@ class RaniLiveStreamManager(
         return true
     }
 
+    private fun failLiveStreamFatal(rawError: String, stage: String) {
+        val clean = rawError.trim().ifBlank { "Live voice connection failed." }
+        desiredActive = false
+        sessionConnectStartedMs = 0L
+        _connectionState.value = LiveStreamState.ERROR
+        _lastError.value = clean
+        _isStreamingAudio.value = false
+        _isModelSpeaking.value = false
+        _micLevel.value = 0f
+        networkMonitor.recordSessionEvent("ERROR", clean.take(180))
+        teardownSessionAndAudio()
+        onLiveError(clean, stage)
+        val sup = connectionSupervisorJob
+        connectionSupervisorJob = null
+        sup?.cancel()
+    }
+
     private fun handleQuotaInterruption(quota: QuotaRetryInfo) {
         desiredActive = false
+        sessionConnectStartedMs = 0L
         quotaBlockedUntilMs = System.currentTimeMillis() + quota.retryDelaySeconds * 1000L
         _connectionState.value = LiveStreamState.QUOTA_EXCEEDED
         _lastError.value = quota.rawMessage
         teardownSessionAndAudio()
         onQuotaError(quota)
+        onLiveError(quota.rawMessage, "QUOTA")
         connectionSupervisorJob?.cancel()
         connectionSupervisorJob = null
     }
@@ -767,12 +815,16 @@ class RaniLiveStreamManager(
         val myGen = ++sessionGeneration
         val oldSupervisor = connectionSupervisorJob
         connectionSupervisorJob = scope.launch {
-            oldSupervisor?.cancel()
-            try {
-                oldSupervisor?.join()
-            } catch (_: Exception) {
+            val myJob = currentCoroutineContext()[Job]
+            if (oldSupervisor != null && oldSupervisor !== myJob) {
+                oldSupervisor.cancel()
+                try {
+                    oldSupervisor.join()
+                } catch (_: Exception) {
+                }
             }
             var attempt = if (startImmediate) 0 else _reconnectAttempts.value
+            var quickDisconnectCount = 0
 
             while (isActive && desiredActive && myGen == sessionGeneration) {
                 if (System.currentTimeMillis() < quotaBlockedUntilMs) {
@@ -799,6 +851,7 @@ class RaniLiveStreamManager(
                     useFallback = useFallback
                 )
                 _activeModelName.value = modelName
+                sessionConnectStartedMs = System.currentTimeMillis()
                 _connectionState.value = if (attempt == 0) {
                     LiveStreamState.CONNECTING
                 } else {
@@ -810,20 +863,24 @@ class RaniLiveStreamManager(
                 try {
                     teardownSessionAndAudio()
 
-                    val model = createLiveModel(modelName)
-                    val resumptionCfg = if (networkConfig.enableSessionResumption) {
-                        sessionResumptionHandle?.let { SessionResumptionConfig(it) }
-                            ?: SessionResumptionConfig()
+                    val minimalMode = useMinimalLiveConfig
+                    val model = createLiveModel(modelName, minimalAudioOnly = minimalMode)
+                    val resumptionCfg = if (!minimalMode && networkConfig.enableSessionResumption && !sessionResumptionHandle.isNullOrBlank()) {
+                        SessionResumptionConfig(sessionResumptionHandle!!)
                     } else {
                         null
                     }
 
-                    val resumedSession = resumptionCfg != null && !sessionResumptionHandle.isNullOrBlank()
-                    val session = if (resumptionCfg != null) {
-                        model.connect(resumptionCfg)
-                    } else {
-                        model.connect()
+                    val resumedSession = resumptionCfg != null
+                    Log.d(TAG, "Connecting live model=$modelName minimal=$minimalMode resumed=$resumedSession attempt=$attempt")
+                    val session = withTimeout(networkConfig.connectTimeoutMs) {
+                        if (resumptionCfg != null) {
+                            model.connect(resumptionCfg)
+                        } else {
+                            model.connect()
+                        }
                     }
+                    sessionConnectStartedMs = 0L
 
                     if (!desiredActive || !isActive || myGen != sessionGeneration) {
                         try {
@@ -834,20 +891,18 @@ class RaniLiveStreamManager(
                     }
 
                     activeSession = session
+                    val connectedAtMs = System.currentTimeMillis()
                     if (resumedSession) {
                         _sessionResumedCount.value += 1
-                        networkMonitor.recordSessionEvent("RESUMED", "Live session restored via SessionResumption handle")
-                    } else if (attempt > 0) {
-                        networkMonitor.recordSessionEvent("CONNECTED", "Reconnected on $modelName after $attempt attempt(s)")
+                        networkMonitor.recordSessionEvent("RESUMED", "Live session restored on $modelName")
+                    } else {
+                        networkMonitor.recordSessionEvent(
+                            "CONNECTED",
+                            "Connected on $modelName (${if (minimalMode) "clean audio-only" else "full multimodal"})"
+                        )
                     }
                     _reconnectAttempts.value = 0
-                    attempt = 0
                     _lastError.value = null
-                    _connectionState.value = if (_isMuted.value) {
-                        LiveStreamState.MUTED
-                    } else {
-                        LiveStreamState.CONNECTED_STREAMING
-                    }
 
                     // Flush any offline-queued outgoing messages seamlessly
                     while (pendingOutgoingTextPrompts.isNotEmpty() && desiredActive && myGen == sessionGeneration) {
@@ -876,6 +931,18 @@ class RaniLiveStreamManager(
                         }
                     }
 
+                    if (!_isMuted.value && !inputPrepared && desiredActive && myGen == sessionGeneration) {
+                        val micErr = _lastError.value ?: "Microphone could not start (AudioRecord failed)."
+                        failLiveStreamFatal(micErr, "AUDIO_RECORD")
+                        break
+                    }
+
+                    _connectionState.value = if (_isMuted.value) {
+                        LiveStreamState.MUTED
+                    } else {
+                        LiveStreamState.CONNECTED_STREAMING
+                    }
+
                     if (inputPrepared && !_isMuted.value && desiredActive && myGen == sessionGeneration) {
                         audioSendJob = scope.launch {
                             streamMicrophoneAudio(session, myGen)
@@ -892,22 +959,98 @@ class RaniLiveStreamManager(
                     }
 
                     consumeServerMessages(session)
+                    val sessionDurationMs = System.currentTimeMillis() - connectedAtMs
                     if (desiredActive && isActive && myGen == sessionGeneration) {
-                        shouldReconnect = true
+                        if (sessionDurationMs < QUICK_DISCONNECT_THRESHOLD_MS) {
+                            quickDisconnectCount += 1
+                            if (!useMinimalLiveConfig) {
+                                sessionResumptionHandle = null
+                                useMinimalLiveConfig = true
+                                _lastError.value = "Retrying live audio with clean config…"
+                                fastFallbackReconnect = true
+                                shouldReconnect = true
+                            } else if (quickDisconnectCount >= MAX_QUICK_DISCONNECTS) {
+                                failLiveStreamFatal(
+                                    "Live server closed the connection immediately on model '$modelName'. Verify model audio support, Firebase App Check, or network.",
+                                    "SESSION_CLOSED_IMMEDIATELY"
+                                )
+                                break
+                            } else {
+                                _lastError.value = "Live session closed quickly (${sessionDurationMs}ms). Retrying…"
+                                shouldReconnect = true
+                            }
+                        } else {
+                            attempt = 0
+                            quickDisconnectCount = 0
+                            shouldReconnect = true
+                        }
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    sessionConnectStartedMs = 0L
+                    val rawTimeout = "Live connection timed out after ${networkConfig.connectTimeoutMs / 1000}s on model '$modelName'."
+                    Log.e(TAG, rawTimeout, e)
+                    if (!useMinimalLiveConfig) {
+                        // Retry immediately once with clean minimal audio-only live config (no resumption/tools/compression)
+                        sessionResumptionHandle = null
+                        useMinimalLiveConfig = true
+                        _lastError.value = "Retrying live audio with clean config…"
+                        fastFallbackReconnect = true
+                        shouldReconnect = desiredActive && myGen == sessionGeneration
+                    } else {
+                        failLiveStreamFatal(rawTimeout, "TIMEOUT")
+                        break
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(TAG, "Live stream session error (attempt=$attempt, model=$modelName)", e)
+                    sessionConnectStartedMs = 0L
+                    val rawMsg = buildString {
+                        val base = e.localizedMessage ?: e.message ?: e.javaClass.simpleName
+                        append(base)
+                        val causeMsg = e.cause?.localizedMessage ?: e.cause?.message
+                        if (!causeMsg.isNullOrBlank() && !base.contains(causeMsg, ignoreCase = true)) {
+                            append(" | Cause: ").append(causeMsg)
+                        }
+                        append(" (model=").append(modelName).append(")")
+                    }
+                    Log.e(TAG, "Live stream session error (attempt=$attempt, minimal=$useMinimalLiveConfig): $rawMsg", e)
                     val quota = QuotaErrorParser.parse(e)
-                    if (!useFallback && tryEngageLegacyFallbackOnError(e, quota)) {
-                        fastFallbackReconnect = true
-                        shouldReconnect = desiredActive && myGen == sessionGeneration
-                    } else if (quota.isQuotaError) {
+                    if (quota.isQuotaError) {
                         handleQuotaInterruption(quota)
                         break
+                    } else if (!useMinimalLiveConfig && (
+                            !sessionResumptionHandle.isNullOrBlank() ||
+                                rawMsg.contains("400", true) ||
+                                rawMsg.contains("invalid", true) ||
+                                rawMsg.contains("argument", true) ||
+                                rawMsg.contains("unsupported", true) ||
+                                rawMsg.contains("tool", true) ||
+                                rawMsg.contains("compression", true) ||
+                                rawMsg.contains("transcription", true) ||
+                                rawMsg.contains("resumption", true)
+                            )
+                    ) {
+                        // One clean retry without optional preview config fields or stale resumption token
+                        sessionResumptionHandle = null
+                        useMinimalLiveConfig = true
+                        _lastError.value = "Retrying with audio-only Live config…"
+                        fastFallbackReconnect = true
+                        shouldReconnect = desiredActive && myGen == sessionGeneration
+                    } else if (!useFallback && tryEngageLegacyFallbackOnError(e, quota)) {
+                        fastFallbackReconnect = true
+                        shouldReconnect = desiredActive && myGen == sessionGeneration
+                    } else if (LiveNetworkConfig.isNonTransientLiveFatalError(rawMsg)) {
+                        // Stop spinning immediately on non-transient errors (400/401/403/404/App Check/bad model)
+                        failLiveStreamFatal(rawMsg, "CONNECT_FATAL")
+                        break
+                    } else if (attempt >= MAX_TRANSIENT_RECONNECT_ATTEMPTS) {
+                        failLiveStreamFatal(
+                            "Live call stopped after ${attempt + 1} attempts: $rawMsg",
+                            "RECONNECT_EXHAUSTED"
+                        )
+                        break
                     } else {
-                        _lastError.value = e.localizedMessage ?: "Live connection interrupted."
+                        _lastError.value = rawMsg
                         shouldReconnect = desiredActive && myGen == sessionGeneration
                     }
                 } finally {
@@ -919,8 +1062,8 @@ class RaniLiveStreamManager(
                 if (!shouldReconnect || !desiredActive || !isActive || myGen != sessionGeneration) break
 
                 if (fastFallbackReconnect) {
-                    _connectionState.value = LiveStreamState.RECONNECTING
-                    delay(200L)
+                    _connectionState.value = LiveStreamState.CONNECTING
+                    delay(250L)
                 } else {
                     val waitMs = networkConfig.computeBackoffDelayMs(attempt)
                     attempt += 1
@@ -936,8 +1079,35 @@ class RaniLiveStreamManager(
         }
     }
 
-    private fun createLiveModel(modelName: String): LiveGenerativeModel {
+    private fun createLiveModel(
+        modelName: String,
+        minimalAudioOnly: Boolean = false
+    ): LiveGenerativeModel {
+        val safeModelName = LiveNetworkConfig.coerceLiveAudioModel(modelName)
         val preferred = currentLanguage
+        if (minimalAudioOnly) {
+            val minimalPrompt = buildString {
+                appendLine(com.example.ai.RaniCorePersona.fullCoreSystemInstruction())
+                appendLine("Live Voice Mode: Respond directly in natural spoken audio without delay.")
+                if (liveTranslateEnabled) {
+                    appendLine("Translate speech between $liveTranslateSourceLanguage and $liveTranslateTargetLanguage and speak only the translation.")
+                } else if (autoLanguageSwitchEnabled) {
+                    appendLine("Reply in the same language sir speaks (Urdu, Hindi, Roman Urdu, or English). Default: ${preferred.nativeName}.")
+                } else {
+                    appendLine("Always reply in ${preferred.nativeName} (${preferred.bcp47Tag}).")
+                }
+            }.trim()
+
+            return Firebase.ai.liveModel(
+                modelName = safeModelName,
+                generationConfig = liveGenerationConfig {
+                    responseModality = ResponseModality.AUDIO
+                    speechConfig = SpeechConfig(voice = Voice("Aoede"))
+                },
+                systemInstruction = content { text(minimalPrompt) }
+            )
+        }
+
         val sysPrompt = buildString {
             appendLine(com.example.ai.RaniCorePersona.fullCoreSystemInstruction())
             appendLine("Gemini Live Speech-to-Speech: Respond directly in natural spoken audio without delay. If sir interrupts while you are speaking, stop immediately and listen attentively.")
@@ -967,7 +1137,7 @@ class RaniLiveStreamManager(
         val toolsList = listOf(Tool.functionDeclarations(com.example.ai.RaniGeminiRepository.buildAllGeminiToolDeclarations()))
 
         return Firebase.ai.liveModel(
-            modelName = modelName,
+            modelName = safeModelName,
             generationConfig = liveGenerationConfig {
                 responseModality = ResponseModality.AUDIO
                 speechConfig = SpeechConfig(voice = Voice("Aoede"))
@@ -1194,7 +1364,11 @@ class RaniLiveStreamManager(
     @SuppressLint("MissingPermission")
     private fun prepareAudioInputLocked() {
         stopAudioInputLocked()
-        if (!hasMicPermission() || !desiredActive || _isMuted.value) return
+        if (!hasMicPermission()) {
+            _lastError.value = "Microphone permission is not granted."
+            return
+        }
+        if (!desiredActive || _isMuted.value) return
 
         val sampleRate = networkConfig.audioInputSampleRateHz
         val minBuf = AudioRecord.getMinBufferSize(
@@ -1205,15 +1379,47 @@ class RaniLiveStreamManager(
 
         requestCommunicationAudioContextLocked()
 
-        val record = AudioRecord(
+        val sourcesToTry = intArrayOf(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
+            MediaRecorder.AudioSource.MIC
         )
 
-        if (record.state == AudioRecord.STATE_INITIALIZED) {
+        var initializedRecord: AudioRecord? = null
+        var lastInitFailure: String? = null
+        for (source in sourcesToTry) {
+            var candidate: AudioRecord? = null
+            try {
+                candidate = AudioRecord(
+                    source,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2
+                )
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    candidate.startRecording()
+                    if (candidate.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        initializedRecord = candidate
+                        Log.d(TAG, "AudioRecord started successfully with source=$source sampleRate=$sampleRate")
+                        break
+                    } else {
+                        lastInitFailure = "AudioRecord source=$source did not enter RECORDING state."
+                    }
+                } else {
+                    lastInitFailure = "AudioRecord source=$source failed to initialize (state=${candidate.state})."
+                }
+            } catch (e: Exception) {
+                lastInitFailure = "AudioRecord source=$source threw ${e.javaClass.simpleName}: ${e.localizedMessage}"
+                Log.w(TAG, lastInitFailure, e)
+            }
+            try {
+                candidate?.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        val record = initializedRecord
+        if (record != null) {
             val fxEnabled = _noiseCancellationEnabled.value
             var aec: AcousticEchoCanceler? = null
             var ns: NoiseSuppressor? = null
@@ -1245,7 +1451,6 @@ class RaniLiveStreamManager(
             } catch (e: Exception) {
                 Log.w(TAG, "AGC init skipped", e)
             }
-            record.startRecording()
             val stream = SingleMicStream(
                 record = record,
                 echoCanceler = aec,
@@ -1256,14 +1461,13 @@ class RaniLiveStreamManager(
             updateAudioEffectsLabelLocked(stream)
             _isStreamingAudio.value = true
         } else {
-            Log.e(TAG, "AudioRecord failed to initialize")
-            try {
-                record.release()
-            } catch (_: Exception) {
-            }
+            val errMsg = lastInitFailure ?: "Microphone could not initialize (busy or unavailable)."
+            Log.e(TAG, errMsg)
             activeMicStream = null
             _isStreamingAudio.value = false
             _micLevel.value = 0f
+            _lastError.value = errMsg
+            _connectionState.value = LiveStreamState.ERROR
             if (audioTrack == null) {
                 releaseAudioContextLocked()
             }
@@ -1365,8 +1569,6 @@ class RaniLiveStreamManager(
 
     private suspend fun streamMicrophoneAudio(session: LiveSession, myGen: Long) = withContext(Dispatchers.IO) {
         val chunkBytes = ByteArray(2048) // ~64ms of 16kHz 16-bit mono PCM
-        val silenceFrame = ByteArray(2048) // Zeroed silence frame sent at low rate when VAD-gated so AudioRecord stays open with zero indicator blinking
-        var silenceSkipCounter = 0
         var consecutiveBargeFrames = 0
         var lastLocalBargeInMs = 0L
         try {
@@ -1377,7 +1579,8 @@ class RaniLiveStreamManager(
                 }
                 val readCount = try {
                     stream.record.read(chunkBytes, 0, chunkBytes.size)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "AudioRecord.read threw exception", e)
                     -1
                 }
                 if (readCount > 0 && !stream.isClosed && desiredActive && !_isMuted.value && myGen == sessionGeneration) {
@@ -1417,19 +1620,12 @@ class RaniLiveStreamManager(
                         consecutiveBargeFrames = 0
                     }
 
-                    // Handle silence & Wake-Word Standby via VAD flags without stopping AudioRecord
-                    val shouldTransmitSpeech = vad.isSpeechActive || !_wakeStandbyActive.value
-                    val payload: ByteArray? = if (shouldTransmitSpeech) {
-                        silenceSkipCounter = 0
-                        if (vad.isSpeechActive) {
-                            if (readCount == chunkBytes.size) chunkBytes.copyOf() else chunkBytes.copyOf(readCount)
-                        } else {
-                            // Keep connection warm with light silence gating (every 3rd silent frame) without closing mic
-                            silenceSkipCounter = (silenceSkipCounter + 1) % 3
-                            if (silenceSkipCounter == 0) silenceFrame else null
-                        }
+                    // Active live call: stream continuous real PCM audio directly so Gemini Live server-side VAD
+                    // hears quiet, normal, and loud speech accurately without dropping frames.
+                    // Wake Standby: keep AudioRecord continuously open, transmit only when voice energy is detected.
+                    val payload: ByteArray? = if (!_wakeStandbyActive.value || vad.isSpeechActive) {
+                        if (readCount == chunkBytes.size) chunkBytes.copyOf() else chunkBytes.copyOf(readCount)
                     } else {
-                        // In Wake Standby: keep single AudioRecord continuously open, only send when voice energy is detected
                         null
                     }
 
@@ -1442,16 +1638,24 @@ class RaniLiveStreamManager(
                             throw e
                         } catch (e: Exception) {
                             val quota = QuotaErrorParser.parse(e)
-                            if (tryEngageLegacyFallbackOnError(e, quota)) {
-                                break
-                            } else if (quota.isQuotaError) {
+                            if (quota.isQuotaError) {
                                 handleQuotaInterruption(quota)
                                 break
                             }
+                            if (tryEngageLegacyFallbackOnError(e, quota)) {
+                                break
+                            }
                             Log.w(TAG, "Audio send interrupted; letting supervisor handle", e)
+                            _lastError.value = e.localizedMessage ?: "Audio stream interrupted."
                             break
                         }
                     }
+                } else if (readCount == AudioRecord.ERROR_DEAD_OBJECT || readCount == AudioRecord.ERROR_INVALID_OPERATION) {
+                    val errMsg = "Microphone stream lost (AudioRecord error code $readCount)."
+                    Log.e(TAG, errMsg)
+                    _lastError.value = errMsg
+                    onLiveError(errMsg, "AUDIO_READ")
+                    break
                 } else if (stream.isClosed || !desiredActive || _isMuted.value) {
                     break
                 } else {
@@ -1605,6 +1809,7 @@ class RaniLiveStreamManager(
                 break
             }
             if (System.currentTimeMillis() < quotaBlockedUntilMs) break
+            if (myGen != sessionGeneration || activeSession !== session) break
             try {
                 session.sendAudioRealtime(
                     InlineData(silentFrame, "audio/pcm;rate=${networkConfig.audioInputSampleRateHz}")
@@ -1614,8 +1819,10 @@ class RaniLiveStreamManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "30s keep-alive heartbeat failed, triggering auto-reconnect", e)
-                autoReconnect("30s heartbeat missed: ${e.localizedMessage ?: "connection lost"}")
+                if (myGen == sessionGeneration && activeSession === session) {
+                    Log.w(TAG, "30s keep-alive heartbeat failed, triggering auto-reconnect", e)
+                    autoReconnect("30s heartbeat missed: ${e.localizedMessage ?: "connection lost"}")
+                }
                 break
             }
         }
@@ -1623,6 +1830,9 @@ class RaniLiveStreamManager(
 
     companion object {
         const val HEARTBEAT_INTERVAL_MS = 30_000L
+        const val MAX_TRANSIENT_RECONNECT_ATTEMPTS = 4
+        const val QUICK_DISCONNECT_THRESHOLD_MS = 5_000L
+        const val MAX_QUICK_DISCONNECTS = 2
 
         @Volatile
         private var activeInstanceRef: java.lang.ref.WeakReference<RaniLiveStreamManager>? = null

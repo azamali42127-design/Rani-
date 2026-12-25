@@ -37,7 +37,8 @@ enum class RaniEngineId(val displayName: String) {
     GOOGLE_SEARCH("Live Google Search Engine"),
     IMAGE_STUDIO("Image & Layer Studio"),
     DOCS_COACH("Docs & Office Coach"),
-    PHONE_ACTIONS("Phone, Maps & Reminders")
+    PHONE_ACTIONS("Phone, Maps & Reminders"),
+    SECURITY_ENGINE("23. Security Engine")
 }
 
 enum class AutomationTaskStatus(val label: String) {

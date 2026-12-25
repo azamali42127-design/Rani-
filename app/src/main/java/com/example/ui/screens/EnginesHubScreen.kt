@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveRedEye
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -304,6 +305,8 @@ fun EnginesHubScreen(
     quotaCooldown: QuotaCooldownState? = null,
     onSendErrorToRani: (EngineDiagnosticReport) -> Unit = {},
     onClearEngineDiagnostic: (String) -> Unit = {},
+    securityEngineContent: @Composable () -> Unit = {},
+    autoRunContent: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -313,6 +316,7 @@ fun EnginesHubScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        autoRunContent()
         // Horizontal 20-Engine Selector
         Row(
             modifier = Modifier
@@ -342,7 +346,8 @@ fun EnginesHubScreen(
                 Triple(18, "19. Auto Builder", Icons.Rounded.Construction),
                 Triple(19, "20. Code Agent", Icons.Rounded.Code),
                 Triple(20, "21. Voice Tools", Icons.Rounded.AutoAwesome),
-                Triple(21, "22. Translate", Icons.Rounded.Translate)
+                Triple(21, "22. Translate", Icons.Rounded.Translate),
+                Triple(22, "23. Security", Icons.Rounded.Security)
             )
             tabs.forEach { (idx, label, icon) ->
                 FilterChip(
@@ -367,7 +372,7 @@ fun EnginesHubScreen(
                 "Voice AI", "6-Agents", "Mobile", "Server", "Recovery",
                 "Agent Mgr", "Tool Call", "Master", "Pipecat", "Vision Agents",
                 "Mastra", "Feelings", "Proactive", "Auto Builder", "Code Agent",
-                "Voice Tools", "Live Translate"
+                "Voice Tools", "Live Translate", "Security Engine"
             )
             val currentTabTitle = tabNames.getOrElse(selectedEngineTab) { "Engine" }
             val currentTabDiagnostic = EngineErrorAdvisor.findDiagnosticForTab(selectedEngineTab, engineDiagnostics)
@@ -566,6 +571,7 @@ fun EnginesHubScreen(
                 onAddVoiceNote = onAddVoiceNote,
                 onAddDailyAccount = onAddDailyAccount
             )
+            22 -> securityEngineContent()
             else -> LiveTranslationHubPanel(
                 state = assistantToolsState,
                 onToggleEnabled = onToggleLiveTranslate,

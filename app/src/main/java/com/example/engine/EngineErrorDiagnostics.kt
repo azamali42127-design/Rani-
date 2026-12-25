@@ -61,6 +61,7 @@ object EngineErrorAdvisor {
         "docs_coach" to "Docs Coach",
         "driving_telemetry" to "Driving Telemetry",
         "security_guard" to "Security Guard",
+        "security_engine" to "Security Engine",
         "customer_finder" to "Customer Finder",
         "customer_dealing" to "Customer Dealing",
         "room_voices" to "Room Voices",
@@ -147,6 +148,8 @@ object EngineErrorAdvisor {
         18 -> setOf("auto_builder")
         19 -> setOf("code_agent")
         20 -> setOf("assistant_tools", "driving_telemetry", "google_search", "image_studio", "docs_coach")
+        21 -> setOf("live_translation", "gemini_live")
+        22 -> setOf("security_engine")
         else -> setOf("live_translation", "gemini_live")
     }
 

@@ -20,19 +20,20 @@ private const val TAG = "RaniNetworkConfig"
  * Handles WebSocket disconnections, Wi-Fi/5G handoffs, and server GoAway notices automatically.
  */
 data class LiveNetworkConfig(
-    val primaryLiveModel: String = "gemini-3.1-flash-live-preview",
-    val fallbackLiveModel: String = "gemini-3.1-flash-live-preview",
-    val secondaryLegacyLiveModel: String = "gemini-3.1-flash-live-preview",
-    val liveTranslateModel: String = "gemini-3.1-flash-live-preview",
-    val liveTranslateFallbackModel: String = "gemini-3.1-flash-live-preview",
+    val primaryLiveModel: String = DEFAULT_LIVE_AUDIO_MODEL,
+    val fallbackLiveModel: String = DEFAULT_LIVE_AUDIO_MODEL,
+    val secondaryLegacyLiveModel: String = DEFAULT_LIVE_AUDIO_MODEL,
+    val liveTranslateModel: String = DEFAULT_LIVE_AUDIO_MODEL,
+    val liveTranslateFallbackModel: String = DEFAULT_LIVE_AUDIO_MODEL,
     val initialBackoffMs: Long = 1_000L,
     val maxBackoffMs: Long = 15_000L,
     val backoffMultiplier: Double = 2.0,
-    val maxConsecutiveRetriesBeforeFallback: Int = 3,
+    val maxConsecutiveRetriesBeforeFallback: Int = 2,
     val enableSessionResumption: Boolean = true,
     val audioInputSampleRateHz: Int = 16_000,
     val audioOutputSampleRateHz: Int = 24_000,
-    val videoFrameIntervalMs: Long = 1_000L
+    val videoFrameIntervalMs: Long = 1_000L,
+    val connectTimeoutMs: Long = 20_000L
 ) {
     fun computeBackoffDelayMs(attempt: Int): Long {
         val safeAttempt = attempt.coerceIn(0, 8)
@@ -49,7 +50,7 @@ data class LiveNetworkConfig(
         liveTranslateActive: Boolean,
         useFallback: Boolean
     ): String {
-        return if (useFallback) {
+        val candidate = if (useFallback) {
             if (liveTranslateActive) {
                 fallbackOverride.ifBlank { liveTranslateFallbackModel }
             } else {
@@ -60,6 +61,7 @@ data class LiveNetworkConfig(
         } else {
             primaryOverride.ifBlank { primaryLiveModel }
         }
+        return coerceLiveAudioModel(candidate, coerceLiveAudioModel(primaryLiveModel))
     }
 
     fun isModelUnavailableOrQuotaError(errorMessage: String?, isQuotaError: Boolean): Boolean {
@@ -71,14 +73,91 @@ data class LiveNetworkConfig(
             "unsupported",
             "not supported",
             "unavailable",
-            "model",
+            "unknown model",
+            "bidi",
+            "generatecontent",
             "quota",
             "resource_exhausted",
-            "429",
-            "permission",
-            "unknown model",
-            "invalid argument"
+            "429"
         ).any { it in lower }
+    }
+
+    companion object {
+        const val DEFAULT_LIVE_AUDIO_MODEL = "gemini-3.1-flash-live-preview"
+        const val SECONDARY_LIVE_AUDIO_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
+        const val DEFAULT_TEXT_CHAT_MODEL = "gemini-3.5-flash-lite"
+
+        val VERIFIED_LIVE_AUDIO_MODELS: List<String> = listOf(
+            DEFAULT_LIVE_AUDIO_MODEL,
+            SECONDARY_LIVE_AUDIO_MODEL
+        )
+
+        fun sanitizeModelId(raw: String?): String {
+            return raw.orEmpty()
+                .trim()
+                .removePrefix("models/")
+                .removePrefix("publishers/google/models/")
+                .trim()
+        }
+
+        /**
+         * Returns true ONLY for Gemini Live models that support bi-directional real-time audio.
+         * Explicitly rejects regular text/chat/image models such as gemini-3.5-flash-lite,
+         * gemini-4-hydrogen, gemini-3.8-flash, or imagen models.
+         */
+        fun isAudioCapableLiveModel(rawModelId: String?): Boolean {
+            val clean = sanitizeModelId(rawModelId).lowercase()
+            if (clean.isBlank()) return false
+            if (clean in VERIFIED_LIVE_AUDIO_MODELS) return true
+            val blockedKeywords = listOf("flash-lite", "imagen", "embedding", "hydrogen", "tts")
+            if (blockedKeywords.any { it in clean }) return false
+            val liveAudioPattern = clean.contains("-live") || clean.contains("native-audio")
+            return clean.startsWith("gemini-") && liveAudioPattern
+        }
+
+        fun coerceLiveAudioModel(
+            rawModelId: String?,
+            defaultModel: String = DEFAULT_LIVE_AUDIO_MODEL
+        ): String {
+            val clean = sanitizeModelId(rawModelId)
+            return if (isAudioCapableLiveModel(clean)) clean else sanitizeModelId(defaultModel).ifBlank { DEFAULT_LIVE_AUDIO_MODEL }
+        }
+
+        fun isNonTransientLiveFatalError(errorMessage: String?): Boolean {
+            val lower = errorMessage.orEmpty().lowercase()
+            if (lower.isBlank()) return false
+            val fatalPatterns = listOf(
+                "app check",
+                "appcheck",
+                "api_key_invalid",
+                "invalid api key",
+                "unauthenticated",
+                "permission_denied",
+                "permission denied",
+                "forbidden",
+                "unauthorized",
+                "401",
+                "403",
+                "404",
+                "not found",
+                "unknown model",
+                "model not found",
+                "not supported for bidigeneratecontent",
+                "does not support",
+                "unsupported model",
+                "invalid argument",
+                "invalid_argument",
+                "bad request",
+                "http 400",
+                "code 400",
+                "status 400",
+                "status: 400",
+                " 400",
+                "1007",
+                "1008"
+            )
+            return fatalPatterns.any { it in lower }
+        }
     }
 }
 

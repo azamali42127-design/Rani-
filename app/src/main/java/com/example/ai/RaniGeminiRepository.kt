@@ -81,8 +81,18 @@ class RaniGeminiRepository {
         fallbackModel: String,
         forceFallback: Boolean
     ) {
-        primaryTextModelName = primaryModel.ifBlank { PRIMARY_MODEL }
-        fallbackTextModelName = fallbackModel.ifBlank { FALLBACK_MODEL }
+        val cleanPrimary = com.example.network.LiveNetworkConfig.sanitizeModelId(primaryModel)
+        val cleanFallback = com.example.network.LiveNetworkConfig.sanitizeModelId(fallbackModel)
+        primaryTextModelName = if (cleanPrimary.isBlank() || com.example.network.LiveNetworkConfig.isAudioCapableLiveModel(cleanPrimary)) {
+            PRIMARY_MODEL
+        } else {
+            cleanPrimary
+        }
+        fallbackTextModelName = if (cleanFallback.isBlank() || com.example.network.LiveNetworkConfig.isAudioCapableLiveModel(cleanFallback)) {
+            FALLBACK_MODEL
+        } else {
+            cleanFallback
+        }
         forceFallbackMode = forceFallback
     }
 

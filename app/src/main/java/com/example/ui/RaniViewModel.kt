@@ -2,6 +2,9 @@ package com.example.ui
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -11,6 +14,8 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.camera.core.CameraSelector
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -51,6 +56,10 @@ import com.example.engine.AutoBuildArtifact
 import com.example.engine.AutoBuildTargetKind
 import com.example.engine.AutoBuilderEngine
 import com.example.engine.AutoBuilderState
+import com.example.engine.AutoRunCoordinator
+import com.example.engine.AutoRunEngineRole
+import com.example.engine.AutoRunState
+import com.example.engine.AutoRunStepOutput
 import com.example.engine.BackgroundMonitoringEngine
 import com.example.engine.BilingualTranscriptionEngine
 import com.example.engine.BilingualTranscriptionState
@@ -94,6 +103,12 @@ import com.example.engine.RaniEngineId
 import com.example.engine.RaniOrchestratorEngine
 import com.example.engine.RaniToolCategory
 import com.example.engine.ReplyDraftItem
+import com.example.engine.SecurityEngine
+import com.example.engine.SecurityEngineAlert
+import com.example.engine.SecurityEngineState
+import com.example.engine.SecurityEngineStorage
+import com.example.engine.SecurityEventCategory
+import com.example.engine.SecurityIncidentKind
 import com.example.engine.SelfRecoveryEngine
 import com.example.engine.SelfRecoveryInput
 import com.example.engine.SelfRecoveryState
@@ -539,6 +554,63 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     )
     val securityGuardState: StateFlow<SecurityGuardState> = securityGuardEngine.state
 
+    // 23rd Engine: Standalone Security Engine (sleeps on plain chat; wakes on login, big action, suspicious event)
+    @Volatile
+    private var latestSecurityPcmSample: ByteArray? = null
+    private val _securityOtpPreview = MutableStateFlow<String?>(null)
+    val securityOtpPreview: StateFlow<String?> = _securityOtpPreview.asStateFlow()
+
+    val securityEngine: SecurityEngine = SecurityEngine(
+        storage = object : SecurityEngineStorage {
+            private val prefs by lazy {
+                appContext.getSharedPreferences("rani_security_engine_prefs", Context.MODE_PRIVATE)
+            }
+            override fun getString(key: String): String? = prefs.getString(key, null)
+            override fun putString(key: String, value: String?) {
+                prefs.edit().apply {
+                    if (value == null) remove(key) else putString(key, value)
+                }.apply()
+            }
+            override fun getInt(key: String, defaultValue: Int): Int = prefs.getInt(key, defaultValue)
+            override fun putInt(key: String, value: Int) {
+                prefs.edit().putInt(key, value).apply()
+            }
+            override fun getLong(key: String, defaultValue: Long): Long = prefs.getLong(key, defaultValue)
+            override fun putLong(key: String, value: Long) {
+                prefs.edit().putLong(key, value).apply()
+            }
+        },
+        onSpeakResult = { spoken ->
+            // Keep live call & mic running while speaking Security Engine results/alerts.
+            voiceEngine.speak(spoken, settings.value.language)
+        },
+        onOwnerAlertNotification = { alert ->
+            postSecurityOwnerNotification(alert)
+        },
+        onServerShutdown = { serverId, reason ->
+            _actionBanner.value = "Security Engine AUTO SHUTDOWN on '$serverId': $reason"
+        },
+        onServerSelfFixAttempt = { serverId, fixSummary ->
+            _actionBanner.value = "Self-fix on '$serverId': $fixSummary"
+        }
+    )
+    val securityEngineState: StateFlow<SecurityEngineState> = securityEngine.state
+
+    // Auto Run coordinator — orchestrates existing engines sequentially without altering them.
+    private val _autoRunPreviewBitmap = MutableStateFlow<Bitmap?>(null)
+    val autoRunPreviewBitmap: StateFlow<Bitmap?> = _autoRunPreviewBitmap.asStateFlow()
+
+    val autoRunCoordinator: AutoRunCoordinator = AutoRunCoordinator(
+        onSpeakSummary = { summary ->
+            // Keep live call & mic running while speaking Auto Run summary aloud.
+            voiceEngine.speak(summary, settings.value.language)
+        },
+        onStatusBanner = { banner ->
+            _actionBanner.value = banner
+        }
+    )
+    val autoRunState: StateFlow<AutoRunState> = autoRunCoordinator.state
+
     val customerFinderEngine: CustomerFinderEngine = CustomerFinderEngine()
     val customerFinderState: StateFlow<CustomerFinderState> = customerFinderEngine.state
 
@@ -574,6 +646,18 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         },
         onTranslateWakeDetected = { spoken ->
             handleVoiceTranslateTrigger(spoken)
+        },
+        onLiveError = { rawError, stage ->
+            recordEngineDiagnostic(
+                engineId = "gemini_live",
+                rawError = rawError,
+                stage = stage,
+                notifyRani = stage != "QUOTA",
+                speakNow = false,
+                triggerQuotaCooldown = stage == "QUOTA",
+                targetAiState = _voiceAiState
+            )
+            _actionBanner.value = "Live Error: ${rawError.take(140)}"
         }
     )
 
@@ -1042,6 +1126,10 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
 
         liveStreamManager.setPcmTapListener { bytes, len ->
             audioRecorder.appendPcmChunk(bytes, len)
+            // Non-intrusive copy for 23rd Security Engine voice sample checks (keeps live call & mic running).
+            if (len >= 64) {
+                latestSecurityPcmSample = bytes.copyOf(len.coerceAtMost(bytes.size))
+            }
         }
 
         viewModelScope.launch {
@@ -1693,7 +1781,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 toolCallingEngine.endOnDemandTool("live_translation_speech")
             }
             _actionBanner.value = if (enabled) {
-                "Gemini 4 Live Translate ON: $source → $target"
+                "Gemini Live Translate ON: $source → $target"
             } else {
                 "Live Translate OFF (Asleep)"
             }
@@ -1830,9 +1918,14 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val state = liveStreamManager.connectionState.value
+        val notStreamingYet = !liveStreamManager.isStreamingAudio.value &&
+            !liveStreamManager.isMuted.value &&
+            state != LiveStreamState.CONNECTING &&
+            state != LiveStreamState.RECONNECTING
         if (_isManualMicStopped.value ||
             state == LiveStreamState.DISCONNECTED ||
-            state == LiveStreamState.ERROR
+            state == LiveStreamState.ERROR ||
+            notStreamingYet
         ) {
             startOrResumeContinuousStream()
             return
@@ -3139,11 +3232,21 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         if (liveStreamManager.connectionState.value == LiveStreamState.CONNECTED_STREAMING ||
             liveStreamManager.connectionState.value == LiveStreamState.MUTED
         ) {
+            if (AutoRunCoordinator.shouldTriggerAutoRun(clean)) {
+                // Run Auto Run in background while keeping live call & mic running.
+                startAutoRun(clean)
+            }
             liveStreamManager.sendTextPrompt(clean)
             return
         }
 
         val lowerClean = clean.lowercase()
+
+        // One-command Auto Run trigger by voice or text (stays on current screen; sleeps during plain chat).
+        if (AutoRunCoordinator.shouldTriggerAutoRun(clean)) {
+            startAutoRun(clean)
+            return
+        }
 
         // Rule 5: Status queries read directly from Firestore rani_tasks and report exact truth
         if (isTaskStatusQuery(lowerClean)) {
@@ -3341,10 +3444,29 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         refreshPermissionState()
+        _activeNav.value = NavDestination.VOICE
+        if (!checkMicPermissionGranted()) {
+            val lang = settings.value.language
+            val permMsg = when (lang) {
+                RaniLanguage.HINDI -> "लाइव ऑडियो के लिए माइक्रोफ़ोन अनुमति दें।"
+                RaniLanguage.ENGLISH -> "Grant microphone permission for live streaming audio."
+                RaniLanguage.URDU -> "لائیو آڈیو کال کے لیے مائیکروفون کی اجازت دیں۔"
+            }
+            _isLiveCallActive.value = false
+            liveCallTimerJob?.cancel()
+            liveCallTimerJob = null
+            _voiceAiState.value = AiUiState.Error(permMsg)
+            _actionBanner.value = permMsg
+            return
+        }
+
         _isManualMicStopped.value = false
         _isLiveCallActive.value = true
         _liveCallSeconds.value = 0
-        _activeNav.value = NavDestination.VOICE
+        clearEngineDiagnostic("gemini_live")
+        if (_voiceAiState.value is AiUiState.Error) {
+            _voiceAiState.value = AiUiState.Idle
+        }
 
         liveCallTimerJob?.cancel()
         liveCallTimerJob = viewModelScope.launch {
@@ -3354,18 +3476,9 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        if (checkMicPermissionGranted()) {
-            RaniDriveForegroundService.start(appContext)
-            liveStreamManager.setMuted(false)
-            liveStreamManager.startContinuousStream()
-        } else {
-            val lang = settings.value.language
-            _actionBanner.value = when (lang) {
-                RaniLanguage.HINDI -> "लाइव ऑडियो के लिए माइक्रोफ़ोन अनुमति दें।"
-                RaniLanguage.ENGLISH -> "Grant microphone permission for live streaming audio."
-                RaniLanguage.URDU -> "لائیو آڈیو کے لیے مائیکروفون کی اجازت دیں۔"
-            }
-        }
+        RaniDriveForegroundService.start(appContext)
+        liveStreamManager.setMuted(false)
+        liveStreamManager.startContinuousStream()
     }
 
     fun endLiveCall() {
@@ -5400,7 +5513,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectCoreEngineTab(tabIndex: Int) {
-        _selectedEngineTab.value = tabIndex.coerceIn(0, 21)
+        _selectedEngineTab.value = tabIndex.coerceIn(0, 22)
     }
 
     private fun buildCurrentOrchestratorContext(): String {
@@ -6021,6 +6134,10 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             "trip_log_maintenance" -> true to handleTripLogMaintenance("check_due", "Vehicle", decision.payload, 1500)
                             "voice_notes_accounts" -> true to handleVoiceNotesAndAccounts("note", "Voice Note", 0.0, decision.payload)
+                            "security_engine_manage" -> {
+                                securityEngine.onSystemEvent(SecurityEventCategory.SUSPICIOUS_EVENT, decision.payload)
+                                true to securityEngine.state.value.lastResultText
+                            }
                             else -> true to "Executed ${decision.target}"
                         }
                     }
@@ -6032,6 +6149,10 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 MasterRouteKind.START_AUTOMATION -> {
                     startAutonomousTask(decision.payload, 0L, 0L, true)
                     "Planned & launched autonomous workflow."
+                }
+                MasterRouteKind.AUTO_RUN -> {
+                    startAutoRun(decision.payload)
+                    "Started Auto Run pipeline in background."
                 }
                 else -> "Completed ${decision.target}"
             }
@@ -8317,6 +8438,242 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         securityGuardEngine.releaseServerLockdown(serverId)
         masterControllerEngine.setEmergencyKillSwitch(false)
         _actionBanner.value = "Lockdown released for '$serverId'."
+    }
+
+    // -------------------------------------------------------------------------
+    // 23rd Engine: Security Engine Actions (keeps live call & mic running)
+    // -------------------------------------------------------------------------
+
+    private fun postSecurityOwnerNotification(alert: SecurityEngineAlert) {
+        try {
+            val channelId = "rani_security_alerts"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = appContext.getSystemService(NotificationManager::class.java)
+                val channel = NotificationChannel(
+                    channelId,
+                    "Rani Security Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Immediate alerts for unknown access or server takeover attempts."
+                }
+                nm?.createNotificationChannel(channel)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) return
+            }
+            val title = if (alert.triggeredShutdown) {
+                "AUTO SHUTDOWN: ${alert.target}"
+            } else {
+                "Security Alert: ${alert.actorLabel}"
+            }
+            val notification = NotificationCompat.Builder(appContext, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle(title)
+                .setContentText("${alert.attemptedAction} (${alert.formattedTime})")
+                .setStyle(NotificationCompat.BigTextStyle().bigText(alert.message))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(appContext).notify(alert.id.hashCode(), notification)
+        } catch (e: Exception) {
+            Log.w("RaniViewModel", "Failed to post security notification: ${e.message}")
+        }
+    }
+
+    fun enrollSecurityOwnerVoice() {
+        val pcm = latestSecurityPcmSample
+        if (pcm == null) {
+            val msg = "Speak during an active live call mic session so I can capture Azam's voice sample."
+            _actionBanner.value = msg
+            voiceEngine.speak(msg, settings.value.language)
+            return
+        }
+        val res = securityEngine.enrollOwnerVoiceFromPcm(pcm, pcm.size)
+        _actionBanner.value = res.summary
+    }
+
+    fun verifySecurityVoiceAction(actionLabel: String, isBigAction: Boolean, confirmed: Boolean) {
+        val pcm = latestSecurityPcmSample
+        if (pcm == null) {
+            val msg = "No live mic sample available yet. Keep the live call/mic running and speak to verify Azam's voice."
+            _actionBanner.value = msg
+            voiceEngine.speak(msg, settings.value.language)
+            return
+        }
+        val res = securityEngine.verifyVoiceFromPcm(
+            pcm16Le = pcm,
+            length = pcm.size,
+            actionLabel = actionLabel,
+            isBigAction = isBigAction,
+            ownerConfirmed = confirmed
+        )
+        _actionBanner.value = res.summary
+    }
+
+    fun setupSecurityCredentials(username: String, password: String) {
+        val res = securityEngine.setupOwnerCredentials(username, password)
+        _securityOtpPreview.value = null
+        _actionBanner.value = res.summary
+    }
+
+    fun beginSecurityLogin(username: String, password: String) {
+        val res = securityEngine.beginTwoStepLogin(username, password, deviceId = "app_device")
+        _securityOtpPreview.value = res.generatedOtpForDelivery
+        _actionBanner.value = res.summary
+    }
+
+    fun verifySecurityOtp(otp: String) {
+        val res = securityEngine.verifyTwoStepOtp(otp, deviceId = "app_device")
+        if (res.allowed || !securityEngine.state.value.otpActive) {
+            _securityOtpPreview.value = null
+        }
+        _actionBanner.value = res.summary
+    }
+
+    fun reportSecurityUnknownAccess(actor: String, deviceId: String, target: String, action: String) {
+        val res = securityEngine.reportAccessAttempt(actor, deviceId, target, action)
+        _actionBanner.value = res.summary
+    }
+
+    fun handleSecurityServerIncident(serverId: String, description: String, kind: SecurityIncidentKind) {
+        val res = securityEngine.handleServerIncident(serverId, description, kind)
+        _actionBanner.value = res.summary
+    }
+
+    fun releaseSecurityServerLockdown(serverId: String, confirmed: Boolean) {
+        val res = securityEngine.releaseServerLockdownWithVerifiedOwner(serverId, confirmed)
+        _actionBanner.value = res.summary
+    }
+
+    fun putSecurityEngineToSleep() {
+        securityEngine.putToSleep()
+        _actionBanner.value = "Security Engine is now sleeping."
+    }
+
+    fun readSecurityResultAloud(text: String) {
+        if (text.isNotBlank()) {
+            voiceEngine.speak(text, settings.value.language)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Auto Run Feature (Master runs needed engines sequentially in background)
+    // -------------------------------------------------------------------------
+
+    fun startAutoRun(command: String, ownerConfirmed: Boolean = false) {
+        val clean = command.trim()
+        if (clean.isBlank()) return
+        if (!ownerConfirmed && AutoRunCoordinator.isPlainChat(clean)) {
+            return
+        }
+        viewModelScope.launch {
+            _autoRunPreviewBitmap.value = null
+            autoRunCoordinator.executeAutoRun(
+                rawCommand = clean,
+                ownerConfirmedBigAction = ownerConfirmed
+            ) { spec, previousInput, retryHint ->
+                val retryPrefix = if (retryHint != null) "$retryHint\n\n" else ""
+                when (spec.role) {
+                    AutoRunEngineRole.PLAN_DESIGN -> {
+                        val goal = "${retryPrefix}${spec.instruction}\nRequest: $clean"
+                        val targetKind = if (clean.contains("website", ignoreCase = true) || clean.contains("portal", ignoreCase = true)) {
+                            AutoBuildTargetKind.WEBSITE_PORTAL
+                        } else {
+                            AutoBuildTargetKind.ANDROID_FEATURE
+                        }
+                        val artifact = runAutoBuilderSuspend(goal, targetKind)
+                        val planText = buildString {
+                            appendLine(artifact.title)
+                            if (artifact.architectureSummary.isNotBlank()) {
+                                appendLine()
+                                appendLine(artifact.architectureSummary)
+                            }
+                            if (artifact.generatedSpecOrCode.isNotBlank()) {
+                                appendLine()
+                                appendLine(artifact.generatedSpecOrCode.take(1800))
+                            }
+                        }.trim()
+                        if (planText.isBlank()) {
+                            throw IllegalStateException("Plan & Design engine returned no plan.")
+                        }
+                        AutoRunStepOutput(text = planText)
+                    }
+                    AutoRunEngineRole.CODE_GENERATE -> {
+                        val prompt = "${retryPrefix}${spec.instruction}\nDesign Plan:\n${previousInput.take(2000)}"
+                        val rec = runCodeAgentTaskSuspend(
+                            prompt = prompt,
+                            codeSnippet = previousInput.take(1200),
+                            mode = CodeAgentMode.GENERATE,
+                            language = "Kotlin"
+                        )
+                        if (!rec.succeeded || rec.codeOutput.isBlank()) {
+                            throw IllegalStateException(rec.summary.ifBlank { "Code generation failed." })
+                        }
+                        AutoRunStepOutput(text = rec.codeOutput)
+                    }
+                    AutoRunEngineRole.IMAGE_DESIGN -> {
+                        val backendUrls = listOfNotNull(
+                            RaniAuthManager.getBackendBaseUrl(appContext).takeIf { it.isNotBlank() },
+                            RaniAuthManager.getSecondaryBackendBaseUrl(appContext).takeIf { it.isNotBlank() }
+                        ).distinct()
+                        val imgPrompt = "${retryPrefix}Clean modern mobile app UI screen design mockup for: $clean. Context: ${previousInput.take(180)}"
+                        val imgRes = gemini.generateFreeStudioImage(
+                            prompt = imgPrompt,
+                            aspectRatio = StudioAspectRatio.PORTRAIT,
+                            modelChoice = StudioImageModelChoice.POLLINATIONS_FREE,
+                            resolutionTier = StudioResolutionTier.RES_1K,
+                            editMode = StudioEditMode.STANDARD,
+                            backendUrls = backendUrls
+                        )
+                        _autoRunPreviewBitmap.value = imgRes.bitmap
+                        AutoRunStepOutput(
+                            text = "Created via ${imgRes.providerLabel}",
+                            imageLabel = "Sample design picture (${imgRes.providerLabel})",
+                            imagePrompt = imgRes.englishPrompt
+                        )
+                    }
+                    AutoRunEngineRole.CODE_REVIEW -> {
+                        val prompt = "${retryPrefix}${spec.instruction}"
+                        val rec = runCodeAgentTaskSuspend(
+                            prompt = prompt,
+                            codeSnippet = previousInput.take(3500),
+                            mode = CodeAgentMode.REVIEW_FIX,
+                            language = "Kotlin"
+                        )
+                        if (!rec.succeeded && rec.summary.isBlank() && rec.codeOutput.isBlank()) {
+                            throw IllegalStateException("Code check returned empty result.")
+                        }
+                        val reviewText = buildString {
+                            if (rec.summary.isNotBlank()) appendLine(rec.summary)
+                            if (rec.codeOutput.isNotBlank()) {
+                                appendLine()
+                                append(rec.codeOutput.take(2000))
+                            }
+                        }.trim()
+                        AutoRunStepOutput(text = reviewText)
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmPendingAutoRun() {
+        val pending = autoRunState.value.pendingBigActionCommand ?: return
+        startAutoRun(pending, ownerConfirmed = true)
+    }
+
+    fun cancelPendingAutoRun() {
+        autoRunCoordinator.cancelPendingBigAction()
+    }
+
+    fun readAutoRunSummaryAloud(summary: String) {
+        if (summary.isNotBlank()) {
+            voiceEngine.speak(summary, settings.value.language)
+        }
     }
 
     override fun onCleared() {

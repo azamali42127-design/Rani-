@@ -137,6 +137,7 @@ fun LiveCallScreen(
     liveTranslateTarget: String = "English",
     activeLiveModel: String = "gemini-3.1-flash-live-preview",
     liveFallbackNotice: String? = null,
+    liveStreamError: String? = null,
     bargeInEnabled: Boolean = true,
     bargeInCount: Int = 0,
     micLevel: Float = 0f,
@@ -220,7 +221,7 @@ fun LiveCallScreen(
     }
 
     val statusDotColor = when {
-        quotaCooldown != null || streamState == LiveStreamState.QUOTA_EXCEEDED -> LotusCoral
+        quotaCooldown != null || streamState == LiveStreamState.QUOTA_EXCEEDED || streamState == LiveStreamState.ERROR -> LotusCoral
         !isNetworkConnected || streamState == LiveStreamState.WAITING_FOR_NETWORK -> LotusCoral
         streamState == LiveStreamState.RECONNECTING || streamState == LiveStreamState.CONNECTING -> NeonViolet
         streamState == LiveStreamState.CONNECTED_STREAMING -> EmeraldSuccess
@@ -294,6 +295,8 @@ fun LiveCallScreen(
                             "QUOTA • ${quotaCooldown.remainingSeconds}s (${quotaCooldown.resumeTimeText})"
                         streamState == LiveStreamState.QUOTA_EXCEEDED ->
                             "QUOTA EXCEEDED"
+                        streamState == LiveStreamState.ERROR ->
+                            "LIVE ERROR"
                         !isNetworkConnected || streamState == LiveStreamState.WAITING_FOR_NETWORK ->
                             "OFFLINE • AUTO-RECONNECT"
                         streamState == LiveStreamState.RECONNECTING ->
@@ -706,6 +709,11 @@ fun LiveCallScreen(
                                         RaniLanguage.ENGLISH -> "RANI SPEAKING LIVE…"
                                         RaniLanguage.URDU -> "رانی لائیو بول رہی ہے…"
                                     }
+                                    streamState == LiveStreamState.ERROR -> when (language) {
+                                        RaniLanguage.HINDI -> "लाइव कॉल कनेक्ट नहीं हुई — नीचे त्रुटि देखें"
+                                        RaniLanguage.ENGLISH -> "LIVE CALL FAILED — SEE ERROR BELOW"
+                                        RaniLanguage.URDU -> "لائیو کال کنیکٹ نہیں ہوئی — نیچے ایرر دیکھیں"
+                                    }
                                     streamState == LiveStreamState.CONNECTED_STREAMING || isStreamingAudio -> when (language) {
                                         RaniLanguage.HINDI -> "लगातार दो-तरफ़ा ऑडियो चालू है — बोलिए"
                                         RaniLanguage.ENGLISH -> "CONTINUOUS BI-DIRECTIONAL AUDIO LIVE"
@@ -854,6 +862,49 @@ fun LiveCallScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White
                             )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (quotaCooldown == null && (streamState == LiveStreamState.ERROR || !liveStreamError.isNullOrBlank())) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF33111C),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.5.dp, LotusCoral, RoundedCornerShape(18.dp))
+                        .testTag("live_call_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live Error ($activeLiveModel)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LotusCoral,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = liveStreamError.orEmpty().ifBlank { "Live audio failed to connect." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = onReconnectNow,
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = MidnightIndigo),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Retry", fontWeight = FontWeight.Bold)
                         }
                     }
                 }

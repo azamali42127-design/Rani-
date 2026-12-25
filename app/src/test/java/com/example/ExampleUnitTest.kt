@@ -1145,6 +1145,39 @@ class ExampleUnitTest {
         assertTrue(netCfg.isModelUnavailableOrQuotaError("404 model not found", isQuotaError = false))
         assertTrue(netCfg.isModelUnavailableOrQuotaError("unknown error", isQuotaError = true))
 
+        // Strict live audio vs text chat separation
+        assertEquals(
+            "gemini-3.1-flash-live-preview",
+            netCfg.resolveSessionModel(
+                primaryOverride = "gemini-3.5-flash-lite",
+                fallbackOverride = "gemini-4-hydrogen",
+                liveTranslateActive = false,
+                useFallback = false
+            )
+        )
+        assertEquals(
+            "gemini-3.1-flash-live-preview",
+            netCfg.resolveSessionModel(
+                primaryOverride = "models/gemini-3.1-flash-live-preview",
+                fallbackOverride = "gemini-3.5-flash-lite",
+                liveTranslateActive = false,
+                useFallback = false
+            )
+        )
+        assertTrue(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.1-flash-live-preview"))
+        assertTrue(LiveNetworkConfig.isAudioCapableLiveModel("gemini-2.5-flash-native-audio-preview-12-2025"))
+        assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.5-flash-lite"))
+        assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-4-hydrogen"))
+        assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.8-flash"))
+        assertEquals("gemini-3.1-flash-live-preview", LiveNetworkConfig.coerceLiveAudioModel("gemini-3.5-flash-lite"))
+
+        // Non-transient live errors must stop spinner immediately instead of looping forever
+        assertTrue(LiveNetworkConfig.isNonTransientLiveFatalError("HTTP 400 Invalid argument"))
+        assertTrue(LiveNetworkConfig.isNonTransientLiveFatalError("App Check token is invalid"))
+        assertTrue(LiveNetworkConfig.isNonTransientLiveFatalError("404 model not found"))
+        assertTrue(LiveNetworkConfig.isNonTransientLiveFatalError("403 PERMISSION_DENIED"))
+        assertFalse(LiveNetworkConfig.isNonTransientLiveFatalError("Socket closed by peer"))
+
         val routeDecision = com.example.engine.MasterControllerEngine.routeDirective("Rani, translate this to Hindi")
         assertEquals(com.example.engine.MasterRouteKind.INVOKE_TOOL, routeDecision.kind)
         assertEquals("live_translation_speech", routeDecision.target)

@@ -191,15 +191,45 @@ fun VoiceModeDock(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 1. Mic Button
+            val isConnecting = streamState == LiveStreamState.CONNECTING || streamState == LiveStreamState.RECONNECTING
+            val isError = streamState == LiveStreamState.ERROR
+            val showCrossedMic = isMuted || isError || (!micListening && !isConnecting)
             DockCircleButton(
-                icon = if (isMuted || !micListening) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                label = if (!isMuted && micListening) "Mic On" else "Mic",
-                contentDescription = if (isMuted || !micListening) "Turn microphone on" else "Mute microphone",
+                icon = if (showCrossedMic) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                label = when {
+                    isError -> "Retry Mic"
+                    isMuted -> "Unmute"
+                    micListening -> "Mic On"
+                    isConnecting -> "Connecting"
+                    else -> "Mic"
+                },
+                contentDescription = when {
+                    isError -> "Microphone error, tap to retry"
+                    isMuted -> "Unmute microphone"
+                    micListening -> "Mute microphone"
+                    isConnecting -> "Connecting microphone"
+                    else -> "Turn microphone on"
+                },
                 size = 60.dp,
                 iconSize = 26.dp,
-                containerColor = if (micListening) Color(0xFF10343B) else Color(0xFF1A1829),
-                borderColor = if (micListening) EmeraldSuccess.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
-                iconTint = if (micListening) EmeraldSuccess else Color(0xFFF3F2F8),
+                containerColor = when {
+                    isError -> Color(0xFF42121A)
+                    micListening -> Color(0xFF10343B)
+                    isConnecting -> Color(0xFF1E1A3D)
+                    else -> Color(0xFF1A1829)
+                },
+                borderColor = when {
+                    isError -> CrimsonAlert
+                    micListening -> EmeraldSuccess.copy(alpha = 0.85f)
+                    isConnecting -> ElectricCyan.copy(alpha = 0.7f)
+                    else -> Color.White.copy(alpha = 0.16f)
+                },
+                iconTint = when {
+                    isError -> LotusCoral
+                    micListening -> EmeraldSuccess
+                    isConnecting -> ElectricCyan
+                    else -> Color(0xFFF3F2F8)
+                },
                 pulseScale = 1f,
                 testTag = "dock_mic_button",
                 onClick = onMicClick

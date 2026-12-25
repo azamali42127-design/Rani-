@@ -54,10 +54,12 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -164,6 +166,9 @@ fun RaniVoiceStageScreen(
     liveSearchError: String?,
     quotaCooldown: QuotaCooldownState?,
     vadSpeechActive: Boolean,
+    liveStreamError: String? = null,
+    activeLiveModel: String = "gemini-3.1-flash-live-preview",
+    onRetryLiveCall: () -> Unit = {},
     inlineImageOverlay: InlineGeneratedImageOverlay?,
     activeInAppUrl: String?,
     isCameraShareEnabled: Boolean,
@@ -243,8 +248,11 @@ fun RaniVoiceStageScreen(
 
     val statusDotColor = when {
         isRecording -> CrimsonAlert
+        streamState == LiveStreamState.ERROR || streamState == LiveStreamState.QUOTA_EXCEEDED -> CrimsonAlert
         quotaCooldown != null || !isNetworkConnected -> LotusCoral
-        isLiveCallActive || (!isMuted && isStreamingAudio) -> EmeraldSuccess
+        streamState == LiveStreamState.CONNECTING || streamState == LiveStreamState.RECONNECTING -> ElectricCyan
+        !isMuted && (isStreamingAudio || streamState == LiveStreamState.CONNECTED_STREAMING) -> EmeraldSuccess
+        isLiveCallActive -> ElectricCyan
         isSpeaking -> ElectricCyan
         else -> NeonViolet
     }
@@ -253,9 +261,14 @@ fun RaniVoiceStageScreen(
         isRecording && isLiveCallActive -> "Live $callTimer • Rec $recTimer"
         isRecording -> "Recording • $recTimer"
         quotaCooldown != null -> "Quota • ${quotaCooldown.remainingSeconds}s"
+        streamState == LiveStreamState.QUOTA_EXCEEDED -> "Quota Exceeded"
         !isNetworkConnected -> "Offline • Reconnecting"
         !hasMicPermission -> "Allow Mic"
+        streamState == LiveStreamState.ERROR -> "Live Error • Tap Retry"
+        streamState == LiveStreamState.CONNECTING -> "Connecting Live…"
+        streamState == LiveStreamState.RECONNECTING -> "Reconnecting Live…"
         isLiveCallActive && isMuted -> "Live $callTimer • Muted"
+        isLiveCallActive && isStreamingAudio -> "Live Call • $callTimer"
         isLiveCallActive -> "Live Call • $callTimer"
         isSpeaking -> "Rani bol rahi hai"
         voiceAiState is AiUiState.Loading -> "Soch rahi hai…"
@@ -397,6 +410,112 @@ fun RaniVoiceStageScreen(
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
+            // Visible Live Voice Error Card (shows exact failure immediately instead of spinning forever)
+            if (quotaCooldown == null && (streamState == LiveStreamState.ERROR || !liveStreamError.isNullOrBlank()) && hasMicPermission) {
+                val errText = liveStreamError.orEmpty().ifBlank { "Live audio connection failed." }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF33111C),
+                    border = BorderStroke(1.dp, LotusCoral.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_voice_error_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ReportProblem,
+                                    contentDescription = "Live call error",
+                                    tint = LotusCoral,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Live Audio Error ($activeLiveModel)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LotusCoral,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Rani Live Error", errText))
+                                    onCopyFeedback("Live error copied")
+                                },
+                                modifier = Modifier.testTag("live_voice_error_copy_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy live error",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = errText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFFE4EC),
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onRetryLiveCall,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ElectricCyan,
+                                    contentColor = MidnightIndigo
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("live_voice_error_retry_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry Live", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = onOpenErrorReports,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF4F1D2C),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("live_voice_error_details_button")
+                            ) {
+                                Text("Details")
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
             // ONE BIG CENTER STAGE (edge-to-edge full width)
             Box(
                 modifier = Modifier
@@ -492,15 +611,21 @@ fun RaniVoiceStageScreen(
                     }
 
                     StageFocus.CONVERSATION -> {
+                        val isErrorState = streamState == LiveStreamState.ERROR || streamState == LiveStreamState.QUOTA_EXCEEDED
                         ConversationVoiceStage(
                             assistantText = assistantText,
                             userCaption = userCaption,
                             recentMessages = recentMessages,
                             micLevel = micLevel,
                             isSpeaking = isSpeaking,
-                            isListening = !isMuted && (isStreamingAudio || streamState == LiveStreamState.CONNECTED_STREAMING || isLiveCallActive),
-                            isThinking = voiceAiState is AiUiState.Loading || streamState == LiveStreamState.CONNECTING || streamState == LiveStreamState.RECONNECTING,
-                            errorMessage = (voiceAiState as? AiUiState.Error)?.message,
+                            isListening = !isMuted && !isErrorState && (isStreamingAudio || streamState == LiveStreamState.CONNECTED_STREAMING),
+                            isThinking = !isErrorState && (
+                                voiceAiState is AiUiState.Loading ||
+                                    streamState == LiveStreamState.CONNECTING ||
+                                    streamState == LiveStreamState.RECONNECTING
+                                ),
+                            errorMessage = (voiceAiState as? AiUiState.Error)?.message
+                                ?: if (streamState == LiveStreamState.ERROR) liveStreamError else null,
                             onReplayVoice = onReplayVoice,
                             onInterruptSpeech = onInterruptSpeech,
                             onOpenUrlInApp = onOpenUrlInApp,

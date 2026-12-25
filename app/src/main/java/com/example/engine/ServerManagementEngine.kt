@@ -41,9 +41,7 @@ class ServerManagementEngine(
 
     val availableLiveModels = listOf(
         "gemini-3.1-flash-live-preview",
-        "gemini-2.5-flash-native-audio-preview-12-2025",
-        "gemini-4-live-preview",
-        "gemini-4-live-translate-preview"
+        "gemini-2.5-flash-native-audio-preview-12-2025"
     )
 
     private val defaultTargets = listOf(
@@ -224,20 +222,38 @@ class ServerManagementEngine(
     }
 
     fun selectPrimaryTextModel(modelName: String) {
+        val clean = com.example.network.LiveNetworkConfig.sanitizeModelId(modelName)
+        val safeTextModel = if (clean.isBlank() || com.example.network.LiveNetworkConfig.isAudioCapableLiveModel(clean)) {
+            com.example.network.LiveNetworkConfig.DEFAULT_TEXT_CHAT_MODEL
+        } else {
+            clean
+        }
         val current = _state.value
+        val note = if (safeTextModel != clean && clean.isNotBlank()) {
+            "Live-only model '$clean' kept for voice calls; text chat stays on $safeTextModel"
+        } else {
+            "Primary AI Server text model set to $safeTextModel"
+        }
         val updated = current.copy(
-            activeTextModel = modelName,
-            lastActionNote = "Primary AI Server model set to $modelName"
+            activeTextModel = safeTextModel,
+            lastActionNote = note
         )
         _state.value = updated
         gemini.updateServerModelRouting(updated.activeTextModel, updated.fallbackTextModel, updated.forceFallbackMode)
     }
 
     fun selectPrimaryLiveModel(modelName: String) {
+        val clean = com.example.network.LiveNetworkConfig.sanitizeModelId(modelName)
+        val safeLiveModel = com.example.network.LiveNetworkConfig.coerceLiveAudioModel(clean)
         val current = _state.value
+        val note = if (safeLiveModel != clean && clean.isNotBlank()) {
+            "Text model '$clean' cannot do Live Audio; live voice kept on $safeLiveModel"
+        } else {
+            "Live Voice server model set to $safeLiveModel"
+        }
         val updated = current.copy(
-            activeLiveModel = modelName,
-            lastActionNote = "Live Voice server model set to $modelName"
+            activeLiveModel = safeLiveModel,
+            lastActionNote = note
         )
         _state.value = updated
         liveStreamManager.updateLiveModelRouting(updated.activeLiveModel, updated.fallbackLiveModel, updated.forceFallbackMode)

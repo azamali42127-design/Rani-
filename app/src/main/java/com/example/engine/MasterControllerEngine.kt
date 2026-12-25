@@ -21,7 +21,8 @@ enum class MasterRouteKind {
     GEMINI_TOOL_ORCHESTRATE,
     RUN_DIAGNOSTICS,
     START_AUTOMATION,
-    RUN_SELF_RECOVERY
+    RUN_SELF_RECOVERY,
+    AUTO_RUN
 }
 
 data class MasterRouteDecision(
@@ -484,6 +485,23 @@ class MasterControllerEngine(
                         target = "code_agent_execute",
                         payload = rawDirective,
                         rationale = "Routed to Engine 20 -> Code Agent Engine"
+                    )
+                }
+                q.contains("auto run") || q.contains("autorun") -> {
+                    MasterRouteDecision(
+                        kind = MasterRouteKind.AUTO_RUN,
+                        target = "Auto Run Coordinator",
+                        payload = rawDirective,
+                        rationale = "Routed to Master Auto Run multi-engine pipeline"
+                    )
+                }
+                q.contains("security engine") || q.contains("owner voice") ||
+                    q.contains("unknown device") || q.contains("auto shutdown") -> {
+                    MasterRouteDecision(
+                        kind = MasterRouteKind.INVOKE_TOOL,
+                        target = "security_engine_manage",
+                        payload = rawDirective,
+                        rationale = "Routed to 23rd Engine -> Security Engine"
                     )
                 }
                 q.contains("security guard") || q.contains("voice lock") || q.contains("two step") ||

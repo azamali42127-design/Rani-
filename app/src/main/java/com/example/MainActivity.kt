@@ -208,6 +208,7 @@ private fun RaniAppRoot(
     val reconnectAttempts by viewModel.reconnectAttempts.collectAsStateWithLifecycle()
     val activeLiveModel by viewModel.activeLiveModel.collectAsStateWithLifecycle()
     val liveFallbackNotice by viewModel.liveFallbackNotice.collectAsStateWithLifecycle()
+    val liveStreamError by viewModel.liveStreamError.collectAsStateWithLifecycle()
     val liveUserTranscript by viewModel.liveUserTranscript.collectAsStateWithLifecycle()
     val liveAssistantTranscript by viewModel.liveAssistantTranscript.collectAsStateWithLifecycle()
     val micLevel by viewModel.micLevel.collectAsStateWithLifecycle()
@@ -467,6 +468,7 @@ private fun RaniAppRoot(
             micPermanentlyDenied = !canShowRationale
             if (pendingMicAction == PendingMicAction.LIVE_CALL) {
                 viewModel.startLiveCall()
+                showAuthSnackbar("Allow microphone permission to start Live Voice Call.")
             } else if (pendingMicAction != PendingMicAction.RECORD_AUDIO) {
                 viewModel.startOrResumeContinuousStream()
             }
@@ -486,11 +488,8 @@ private fun RaniAppRoot(
             return
         }
         if (micAskedAtLeastOnce && micPermanentlyDenied) {
-            if (action == PendingMicAction.LIVE_CALL) {
-                viewModel.startLiveCall()
-            } else {
-                openAppPermissionSettings(context)
-            }
+            showAuthSnackbar("Enable Microphone in App Settings for Live Call.")
+            openAppPermissionSettings(context)
         } else {
             pendingMicAction = action
             val permsToAsk = mutableListOf(Manifest.permission.RECORD_AUDIO)
@@ -1048,6 +1047,9 @@ private fun RaniAppRoot(
                                     liveSearchError = liveSearchError,
                                     quotaCooldown = quotaCooldown,
                                     vadSpeechActive = vadSpeechActive,
+                                    liveStreamError = liveStreamError,
+                                    activeLiveModel = activeLiveModel,
+                                    onRetryLiveCall = { requestMicAndRun(PendingMicAction.LIVE_CALL) },
                                     inlineImageOverlay = inlineImageOverlay,
                                     activeInAppUrl = activeInAppUrl,
                                     isCameraShareEnabled = isCameraShareEnabled,
@@ -1523,7 +1525,9 @@ private fun RaniAgentsHubRoute(
                         engineDiagnostics = engineDiagnostics,
                         quotaCooldown = quotaCooldown,
                         onSendErrorToRani = { diag -> viewModel.askRaniAboutEngineError(diag) },
-                        onClearEngineDiagnostic = { engineId -> viewModel.clearEngineDiagnostic(engineId) }
+                        onClearEngineDiagnostic = { engineId -> viewModel.clearEngineDiagnostic(engineId) },
+                        securityEngineContent = { com.example.ui.components.SecurityEngineRoute(viewModel) },
+                        autoRunContent = { com.example.ui.components.AutoRunRoute(viewModel) }
                     )
                 }
             } else {
