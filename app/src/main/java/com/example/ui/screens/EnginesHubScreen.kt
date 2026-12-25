@@ -317,7 +317,40 @@ fun EnginesHubScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         autoRunContent()
-        // Horizontal 20-Engine Selector
+        // Prominent shortcut so 23. Security Engine is immediately visible without horizontal scrolling
+        FilterChip(
+            selected = selectedEngineTab == 22,
+            onClick = { onSelectEngineTab(22) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("quick_open_security_engine_23"),
+            label = {
+                Text(
+                    text = if (selectedEngineTab == 22) {
+                        "23. Security Engine (Open)"
+                    } else {
+                        "Open 23. Security Engine"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Security,
+                    contentDescription = "Open 23rd Security Engine",
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = Color(0xFF1A153E),
+                labelColor = ElectricCyan,
+                iconColor = ElectricCyan,
+                selectedContainerColor = ElectricCyan,
+                selectedLabelColor = MidnightIndigo,
+                selectedLeadingIconColor = MidnightIndigo
+            )
+        )
+        // Horizontal 23-Engine Selector
         Row(
             modifier = Modifier
                 .fillMaxWidth()

@@ -1348,7 +1348,7 @@ private fun RaniAgentsHubRoute(
                 selected = enginesHubMode == 0,
                 onClick = { viewModel.selectEnginesHubMode(0) },
                 modifier = Modifier.testTag("mode_core_engines_chip"),
-                label = { Text("All 22 Engines & Tools") }
+                label = { Text("All 23 Engines & Tools") }
             )
             FilterChip(
                 selected = enginesHubMode == 1,
