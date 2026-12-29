@@ -1527,7 +1527,8 @@ private fun RaniAgentsHubRoute(
                         onSendErrorToRani = { diag -> viewModel.askRaniAboutEngineError(diag) },
                         onClearEngineDiagnostic = { engineId -> viewModel.clearEngineDiagnostic(engineId) },
                         securityEngineContent = { com.example.ui.components.SecurityEngineRoute(viewModel) },
-                        autoRunContent = { com.example.ui.components.AutoRunRoute(viewModel) }
+                        autoRunContent = { com.example.ui.components.AutoRunRoute(viewModel) },
+                        systemIntelligenceContent = { com.example.ui.components.SystemIntelligenceDashboardRoute(viewModel) }
                     )
                 }
             } else {

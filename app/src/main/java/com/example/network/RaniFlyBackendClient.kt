@@ -22,7 +22,9 @@ import java.nio.charset.StandardCharsets
  */
 object RaniFlyBackendClient {
     const val DEFAULT_BACKEND_BASE_URL = "https://muhammad-azam-production.up.railway.app"
-    const val DEFAULT_SECONDARY_BACKEND_BASE_URL = "https://muhammad-azam.fly.dev"
+    const val DEFAULT_SECONDARY_BACKEND_BASE_URL = "https://rainazam.azamali42127.workers.dev"
+    const val LEGACY_FLY_BACKEND_BASE_URL = "https://muhammad-azam.fly.dev"
+    const val RENDER_BACKUP_BACKEND_BASE_URL = "https://rani-ai-backup.onrender.com"
     const val MIN_TIMEOUT_MS = 2_000
     const val MAX_TIMEOUT_MS = 30_000
     const val DEFAULT_TIMEOUT_MS = 8_000
@@ -36,6 +38,11 @@ object RaniFlyBackendClient {
     private const val PATH_SERVER_CONFIG = "/api/server/config"
     private const val PATH_ENGINES_STATUS = "/api/engines/status"
     private const val PATH_ENGINES_RUN = "/api/engines/run"
+    private const val PATH_REGISTRY = "/api/registry"
+    private const val PATH_BORROW_RUN = "/api/borrow/run"
+    private const val PATH_DIAGNOSTICS_SUMMARY = "/api/diagnostics/summary"
+    private const val PATH_METRICS = "/api/metrics"
+    private const val PATH_COOPERATE_STATUS = "/api/cooperate/status"
     private const val PATH_DESIGN_RUN = "/api/design/run"
     private const val PATH_MONITOR_TEST = "/api/monitor/test"
     private const val PATH_ACTIONS_APPROVE = "/api/actions/approve"
@@ -408,6 +415,87 @@ object RaniFlyBackendClient {
         }
     }
 
+    /**
+     * Pure-Kotlin health signal evaluator so non-JSON/empty HTTP 200 responses are strictly
+     * rejected both at runtime and in fast JVM unit tests.
+     */
+    fun parseHealthFields(
+        hasExplicitHealthField: Boolean,
+        okFlag: Boolean,
+        healthyFlag: Boolean,
+        rawStatus: String,
+        quotaExhausted: Boolean,
+        httpCode: Int,
+        latencyMs: Long,
+        version: String = "",
+        serverTime: String = "",
+        serverRole: String = "primary",
+        freeUsageRemainingPct: Double = 100.0,
+        secondaryConfigured: Boolean = false,
+        serverMonitorState: String = "sleeping",
+        sleepingEnginesCount: Int = 20
+    ): BackendHealthResponse {
+        if (!hasExplicitHealthField) {
+            return BackendHealthResponse(
+                healthy = false,
+                status = "NON_JSON_RESPONSE",
+                version = "",
+                serverTime = "",
+                httpCode = httpCode,
+                latencyMs = latencyMs,
+                serverRole = "unknown"
+            )
+        }
+        val statusText = rawStatus.ifBlank { if (okFlag) "ok" else "unknown" }
+        val isQuotaOut = quotaExhausted || statusText.equals("quota_exhausted", true)
+        val healthy = !isQuotaOut && (
+            okFlag ||
+                healthyFlag ||
+                statusText.equals("ok", true) ||
+                statusText.equals("healthy", true)
+            )
+        return BackendHealthResponse(
+            healthy = healthy,
+            status = statusText,
+            version = version,
+            serverTime = serverTime,
+            httpCode = httpCode,
+            latencyMs = latencyMs,
+            serverRole = serverRole,
+            freeUsageRemainingPct = freeUsageRemainingPct,
+            quotaExhausted = isQuotaOut,
+            secondaryConfigured = secondaryConfigured,
+            serverMonitorState = serverMonitorState,
+            sleepingEnginesCount = sleepingEnginesCount
+        )
+    }
+
+    /**
+     * Parses a backend /api/health JSON payload strictly so empty/non-JSON HTTP 200 responses
+     * (such as SPA HTML fallbacks or un-deployed "Hello World!" Worker stubs) are never
+     * falsely reported as healthy/ONLINE.
+     */
+    fun parseHealthJson(
+        json: JSONObject,
+        httpCode: Int,
+        latencyMs: Long
+    ): BackendHealthResponse = parseHealthFields(
+        hasExplicitHealthField = json.has("ok") || json.has("status") || json.has("healthy"),
+        okFlag = json.optBoolean("ok", false),
+        healthyFlag = json.optBoolean("healthy", false),
+        rawStatus = json.optString("status"),
+        quotaExhausted = json.optBoolean("quotaExhausted", false),
+        httpCode = httpCode,
+        latencyMs = latencyMs,
+        version = json.optString("version").ifBlank { json.optString("appVersion", "") },
+        serverTime = json.optString("timestamp").ifBlank { json.optString("time", "") },
+        serverRole = json.optString("serverRole", "primary"),
+        freeUsageRemainingPct = json.optDouble("freeUsageRemainingPct", 100.0),
+        secondaryConfigured = json.optBoolean("secondaryConfigured", false),
+        serverMonitorState = json.optString("serverMonitorState", "sleeping"),
+        sleepingEnginesCount = json.optInt("sleepingEnginesCount", 20)
+    )
+
     suspend fun checkHealth(
         baseUrl: String = DEFAULT_BACKEND_BASE_URL,
         timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
@@ -415,33 +503,24 @@ object RaniFlyBackendClient {
         return when (val resp = executeJsonRequest("GET", baseUrl, PATH_HEALTH, null, null, timeoutMs)) {
             is BackendApiResult.Failure -> resp
             is BackendApiResult.Success -> {
-                val json = resp.data
-                val statusText = json.optString("status").ifBlank { "ok" }
-                val quotaExhausted = json.optBoolean("quotaExhausted", statusText.equals("quota_exhausted", true))
-                val healthy = !quotaExhausted && json.optBoolean("ok", statusText.equals("ok", true) || statusText.equals("healthy", true))
-                val version = json.optString("version").ifBlank { json.optString("appVersion", "") }
-                val serverTime = json.optString("timestamp").ifBlank { json.optString("time", "") }
                 BackendApiResult.Success(
-                    data = BackendHealthResponse(
-                        healthy = healthy,
-                        status = statusText,
-                        version = version,
-                        serverTime = serverTime,
-                        httpCode = resp.httpCode,
-                        latencyMs = resp.latencyMs,
-                        serverRole = json.optString("serverRole", "primary"),
-                        freeUsageRemainingPct = json.optDouble("freeUsageRemainingPct", 100.0),
-                        quotaExhausted = quotaExhausted,
-                        secondaryConfigured = json.optBoolean("secondaryConfigured", false),
-                        serverMonitorState = json.optString("serverMonitorState", "sleeping"),
-                        sleepingEnginesCount = json.optInt("sleepingEnginesCount", 20)
-                    ),
+                    data = parseHealthJson(resp.data, resp.httpCode, resp.latencyMs),
                     httpCode = resp.httpCode,
                     latencyMs = resp.latencyMs
                 )
             }
         }
     }
+
+    suspend fun fetchServerMetrics(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_METRICS, null, null, timeoutMs)
+
+    suspend fun fetchCooperationStatus(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_COOPERATE_STATUS, null, null, timeoutMs)
 
     suspend fun runEngineTaskWithFailover(
         primaryBaseUrl: String,
@@ -598,6 +677,129 @@ object RaniFlyBackendClient {
             }
         }
         return lastFailure ?: BackendApiResult.Failure("All backend servers failed for design team.")
+    }
+
+    data class RemoteEngineDescriptor(
+        val id: String,
+        val name: String,
+        val serverLocation: String,
+        val availability: String,
+        val healthStatus: String,
+        val remotelyAccessible: Boolean
+    )
+
+    data class BackendRegistrySnapshot(
+        val serverRole: String,
+        val ecosystemTotalCount: Int,
+        val secondaryConfigured: Boolean,
+        val secondaryHealthy: Boolean,
+        val geminiConfigured: Boolean,
+        val rdiStatus: String,
+        val rFilterStatus: String,
+        val engines: List<RemoteEngineDescriptor>
+    )
+
+    suspend fun fetchEngineRegistry(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<BackendRegistrySnapshot> {
+        return when (val resp = executeJsonRequest("GET", baseUrl, PATH_REGISTRY, null, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val json = resp.data
+                val arr = json.optJSONArray("engines") ?: org.json.JSONArray()
+                val engines = buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        add(
+                            RemoteEngineDescriptor(
+                                id = obj.optString("id"),
+                                name = obj.optString("name", obj.optString("id")),
+                                serverLocation = obj.optString("serverLocation", "unknown"),
+                                availability = obj.optString("availability", "unknown"),
+                                healthStatus = obj.optString("healthStatus", "unknown"),
+                                remotelyAccessible = obj.optBoolean("remotelyAccessible", false)
+                            )
+                        )
+                    }
+                }
+                val integrations = json.optJSONObject("integrations")
+                BackendApiResult.Success(
+                    data = BackendRegistrySnapshot(
+                        serverRole = json.optString("serverRole", "unknown"),
+                        ecosystemTotalCount = json.optInt("ecosystemTotalCount", engines.size),
+                        secondaryConfigured = json.optBoolean("secondaryConfigured", false),
+                        secondaryHealthy = json.optBoolean("secondaryHealthy", false),
+                        geminiConfigured = json.optBoolean("geminiConfigured", false),
+                        rdiStatus = integrations?.optJSONObject("rdi")?.optString("status", "NOT_INSTALLED") ?: "NOT_INSTALLED",
+                        rFilterStatus = integrations?.optJSONObject("rFilter")?.optString("status", "NOT_INSTALLED") ?: "NOT_INSTALLED",
+                        engines = engines
+                    ),
+                    httpCode = resp.httpCode,
+                    latencyMs = resp.latencyMs
+                )
+            }
+        }
+    }
+
+    suspend fun fetchDiagnosticsSummary(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_DIAGNOSTICS_SUMMARY, null, null, timeoutMs)
+
+    suspend fun borrowRemoteEngineWithFailover(
+        serverUrls: List<String>,
+        engine: String,
+        prompt: String,
+        taskId: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<BackendEngineRunResponse> {
+        val validCandidates = serverUrls.mapNotNull { validateHttpsBaseUrl(it) }.distinct()
+        if (validCandidates.isEmpty()) {
+            return BackendApiResult.Failure("No valid HTTPS server URLs configured for borrowing.")
+        }
+        val payload = JSONObject().apply {
+            put("engine", engine)
+            put("prompt", prompt)
+            put("taskId", taskId)
+        }
+        var lastFailure: BackendApiResult.Failure = BackendApiResult.Failure("No server responded.")
+        validCandidates.forEachIndexed { idx, base ->
+            when (val resp = executeJsonRequest("POST", base, PATH_BORROW_RUN, payload, null, timeoutMs)) {
+                is BackendApiResult.Success -> {
+                    val json = resp.data
+                    val apprObj = json.optJSONObject("approval")
+                    return BackendApiResult.Success(
+                        data = BackendEngineRunResponse(
+                            ok = json.optBoolean("ok", true),
+                            requiresApproval = json.optBoolean("requiresApproval", false),
+                            approvalId = apprObj?.optString("id").orEmpty(),
+                            approvalActionType = apprObj?.optString("action").orEmpty(),
+                            approvalReason = json.optString("combinedText").orEmpty(),
+                            engineUsed = json.optString("engineUsed", engine),
+                            engineStateAfter = "sleeping",
+                            answerText = firstNonBlank(
+                                json.optString("answerText"),
+                                json.optString("output"),
+                                json.optString("combinedText"),
+                                "Task completed."
+                            ),
+                            servedByBaseUrl = base,
+                            usedFailover = idx > 0
+                        ),
+                        httpCode = resp.httpCode,
+                        latencyMs = resp.latencyMs
+                    )
+                }
+                is BackendApiResult.Failure -> {
+                    lastFailure = resp
+                    if (!shouldFailoverOnFailure(resp)) {
+                        return resp
+                    }
+                }
+            }
+        }
+        return lastFailure
     }
 
     suspend fun fetchServerConfig(

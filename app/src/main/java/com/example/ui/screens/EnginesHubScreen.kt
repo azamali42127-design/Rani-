@@ -307,6 +307,7 @@ fun EnginesHubScreen(
     onClearEngineDiagnostic: (String) -> Unit = {},
     securityEngineContent: @Composable () -> Unit = {},
     autoRunContent: @Composable () -> Unit = {},
+    systemIntelligenceContent: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -316,6 +317,7 @@ fun EnginesHubScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        systemIntelligenceContent()
         autoRunContent()
         // Prominent shortcut so 23. Security Engine is immediately visible without horizontal scrolling
         FilterChip(

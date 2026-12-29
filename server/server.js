@@ -889,7 +889,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    // 1. Health & usage budget route (+ HTML health page on browser visits to / or /health)
+    // 1. Dedicated liveness /health (GET & HEAD always 200 OK) + / and /api/health status route
+    if (method === "HEAD" && (path === "/" || path === "/health" || path === "/api/health")) {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end();
+    }
     if (method === "GET" && (path === "/" || path === "/health" || path === "/api/health")) {
       syncSecondaryStateFromConfig();
       if (
@@ -932,11 +936,12 @@ const server = http.createServer(async (req, res) => {
         sleepingEnginesCount: enginesSnap.sleepingEngines.length,
         serverMonitorState: enginesSnap.engines.find((e) => e.id === "server_monitor")?.state || "sleeping"
       };
+      const statusCode = path === "/health" ? 200 : (usage.quotaExhausted ? 429 : 200);
       const acceptsHtml = String(req.headers.accept || "").toLowerCase().includes("text/html");
       if (acceptsHtml && (path === "/" || path === "/health")) {
-        return sendHtml(res, usage.quotaExhausted ? 429 : 200, renderHealthHtml(payload));
+        return sendHtml(res, statusCode, renderHealthHtml(payload));
       }
-      return sendJson(res, usage.quotaExhausted ? 429 : 200, payload);
+      return sendJson(res, statusCode, payload);
     }
 
     // 2. OTP Send
@@ -1408,6 +1413,219 @@ const server = http.createServer(async (req, res) => {
       } finally {
         clearTimeout(timer);
       }
+    }
+
+    // 13. Gemini Backup Chat Parity (/api/chat & /api/gemini/chat)
+    if (method === "POST" && (path === "/api/chat" || path === "/api/gemini/chat")) {
+      if (!checkRateLimit(`chat_ip:${clientIp}`, 30, 60 * 1000)) {
+        engineManager.recordDiagnosticEvent({ httpCode: 429, component: "api_chat", errorMessage: "Rate limit hit" });
+        return sendJson(res, 429, { ok: false, error: "Too many chat requests. Please wait a moment." });
+      }
+      const body = await readJsonBody(req);
+      const prompt = String(body.prompt || body.message || body.text || "").trim();
+      if (!prompt) {
+        return sendJson(res, 400, { ok: false, error: "Message prompt is required." });
+      }
+      const apiKey = stripWrappingQuotes(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "");
+      if (!apiKey) {
+        engineManager.recordDiagnosticEvent({
+          httpCode: 503,
+          component: "api_chat",
+          errorMessage: "GEMINI_API_KEY is not configured on this server.",
+          rootCause: "Missing backend environment variable GEMINI_API_KEY",
+          repairAction: "Add GEMINI_API_KEY to server environment variables",
+          verified: false
+        });
+        return sendJson(res, 503, {
+          ok: false,
+          servedBy: SERVER_ROLE === "secondary" ? "bari_rani_railway" : "chhoti_rani_local",
+          error: "GEMINI_API_KEY is not configured on this server."
+        });
+      }
+      const model = encodeURIComponent(String(serverConfig.activeTextModel || CORE_TASK_MODEL).replace(/^models\//i, ""));
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 18000);
+      try {
+        const resp = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: String(body.systemInstruction || "You are Rani Siyani, Azam's respectful, proactive AI assistant. Support Urdu, Roman Urdu, and English naturally.").slice(0, 1400) }]
+            },
+            contents: [{ role: "user", parts: [{ text: prompt.slice(0, 8000) }] }]
+          }),
+          signal: controller.signal
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok) {
+          const msg = String(data?.error?.message || `Gemini HTTP ${resp.status}`).slice(0, 300);
+          engineManager.recordDiagnosticEvent({ httpCode: resp.status, component: "gemini_chat", errorMessage: msg });
+          return sendJson(res, resp.status, { ok: false, error: msg });
+        }
+        const reply = data?.candidates?.[0]?.content?.parts?.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim() || "";
+        if (!reply) {
+          return sendJson(res, 502, { ok: false, error: "Gemini returned an empty response." });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          servedBy: SERVER_ROLE === "secondary" ? "bari_rani_railway" : "chhoti_rani_local",
+          model: serverConfig.activeTextModel,
+          reply,
+          text: reply
+        });
+      } catch (err) {
+        const isTimeout = err?.name === "AbortError";
+        engineManager.recordDiagnosticEvent({
+          httpCode: isTimeout ? 504 : 502,
+          component: "gemini_chat",
+          errorMessage: isTimeout ? "Gemini timeout" : "Gemini network error"
+        });
+        return sendJson(res, isTimeout ? 504 : 502, {
+          ok: false,
+          error: isTimeout ? "Gemini request timed out." : "Gemini network error."
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // 14. Unified All-to-All Engine & Server Registry
+    if (method === "GET" && path === "/api/registry") {
+      const incomingToken = extractBearerToken(req);
+      if (incomingToken && SECONDARY_BACKEND_TOKEN) {
+        const a = crypto.createHash("sha256").update(incomingToken).digest();
+        const b = crypto.createHash("sha256").update(SECONDARY_BACKEND_TOKEN).digest();
+        if (!crypto.timingSafeEqual(a, b) && !verifyJwt(incomingToken)) {
+          engineManager.recordDiagnosticEvent({ httpCode: 401, component: "api_registry", errorMessage: "Invalid Bearer token" });
+          return sendJson(res, 401, { ok: false, error: "Unauthorized: invalid Bearer token." });
+        }
+      }
+      const geminiConfigured = Boolean(stripWrappingQuotes(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || ""));
+      return sendJson(res, 200, engineManager.getUnifiedRegistrySnapshot({
+        serverRole: SERVER_ROLE,
+        publicUrl: SERVER_ROLE === "secondary" ? "https://muhammad-azam-production.up.railway.app" : "https://muhammad-azam.fly.dev",
+        secondaryUrl: serverConfig.secondaryBaseUrl,
+        secondaryHealthy: secondaryHealthState.healthy,
+        geminiConfigured
+      }));
+    }
+
+    // 15. Authenticated Bidirectional Engine Borrowing with Idempotent taskId Lock
+    if (method === "POST" && path === "/api/borrow/run") {
+      const rawAuth = String(req.headers.authorization || "").trim();
+      const incomingToken = extractBearerToken(req);
+      let authorized = false;
+      if (rawAuth && incomingToken) {
+        if (SECONDARY_BACKEND_TOKEN) {
+          const a = crypto.createHash("sha256").update(incomingToken).digest();
+          const b = crypto.createHash("sha256").update(SECONDARY_BACKEND_TOKEN).digest();
+          if (crypto.timingSafeEqual(a, b)) authorized = true;
+        }
+        if (!authorized && verifyJwt(incomingToken)) authorized = true;
+      }
+      if (rawAuth && !authorized) {
+        engineManager.recordDiagnosticEvent({ httpCode: 401, component: "api_borrow_run", errorMessage: "Rejected invalid Bearer token on borrow request" });
+        return sendJson(res, 401, { ok: false, error: "Unauthorized: invalid Bearer token." });
+      }
+      const hop = String(req.headers["x-rani-hop"] || "");
+      const body = await readJsonBody(req);
+      const taskId = String(body.taskId || "").trim().slice(0, 120);
+      const engine = String(body.engine || "master_controller").trim().slice(0, 60);
+      const prompt = String(body.prompt || body.command || body.instruction || "").trim();
+      if (!prompt) {
+        return sendJson(res, 400, { ok: false, error: "Prompt is required for borrowed engine execution." });
+      }
+      const reservation = engineManager.checkOrReserveTask(taskId, engine);
+      if (reservation.duplicate) {
+        return sendJson(res, 200, {
+          ok: true,
+          duplicatePrevented: true,
+          taskId,
+          taskStatus: reservation.existing.status,
+          ...(reservation.existing.result || {})
+        });
+      }
+      const localResult = engineManager.runEngineTask({
+        engine,
+        prompt,
+        actionType: body.actionType || "",
+        usageSnapshot: getUsageSnapshot(),
+        serverConfig
+      });
+      const responsePayload = {
+        ...localResult,
+        taskId: taskId || `task_${Date.now()}`,
+        taskStatus: localResult.requiresApproval ? "WAITING_FOR_PERMISSION" : "COMPLETED",
+        servedBy: SERVER_ROLE === "secondary" ? "bari_rani_railway" : "chhoti_rani_local",
+        hop
+      };
+      engineManager.completeReservedTask(taskId, responsePayload.taskStatus, responsePayload);
+      return sendJson(res, 200, responsePayload);
+    }
+
+    // 16. Advanced Diagnostics Summary (truthful status for errors, repairs, RDI & R-Filter)
+    if (method === "GET" && path === "/api/diagnostics/summary") {
+      const geminiConfigured = Boolean(stripWrappingQuotes(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || ""));
+      return sendJson(res, 200, engineManager.getDiagnosticsSummary({
+        serverRole: SERVER_ROLE,
+        secondaryState: {
+          configured: secondaryHealthState.configured,
+          url: secondaryHealthState.url,
+          healthy: secondaryHealthState.healthy,
+          status: secondaryHealthState.status,
+          httpCode: secondaryHealthState.httpCode,
+          latencyMs: secondaryHealthState.latencyMs,
+          lastCheckedAt: secondaryHealthState.lastCheckedAt
+        },
+        geminiConfigured
+      }));
+    }
+
+    // 17. Real Load-Balancer Metrics (no fabricated capacity numbers)
+    if (method === "GET" && path === "/api/metrics") {
+      const mem = process.memoryUsage();
+      const usage = getUsageSnapshot();
+      return sendJson(res, 200, {
+        ok: true,
+        serverRole: SERVER_ROLE,
+        timestamp: new Date().toISOString(),
+        uptimeSeconds: Math.round(process.uptime()),
+        memoryRssMb: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+        heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+        requestsUsed: usage.requestsUsed,
+        requestsBudget: usage.requestsBudget,
+        freeUsageRemainingPct: usage.freeUsageRemainingPct
+      });
+    }
+
+    // 18. Big Rani <-> Chhoti Rani Two-Way Cooperation Status (never overwrites config)
+    if (method === "GET" && path === "/api/cooperate/status") {
+      const incomingToken = extractBearerToken(req);
+      if (incomingToken && SECONDARY_BACKEND_TOKEN) {
+        const a = crypto.createHash("sha256").update(incomingToken).digest();
+        const b = crypto.createHash("sha256").update(SECONDARY_BACKEND_TOKEN).digest();
+        if (!crypto.timingSafeEqual(a, b) && !verifyJwt(incomingToken)) {
+          return sendJson(res, 401, { ok: false, error: "Unauthorized: invalid Bearer token." });
+        }
+      }
+      const reg = engineManager.getUnifiedRegistrySnapshot({
+        serverRole: SERVER_ROLE,
+        secondaryUrl: serverConfig.secondaryBaseUrl,
+        secondaryHealthy: secondaryHealthState.healthy,
+        geminiConfigured: Boolean(stripWrappingQuotes(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || ""))
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        serverRole: SERVER_ROLE,
+        configIsolation: "independent",
+        healthy: true,
+        peerConfigured: secondaryHealthState.configured,
+        peerHealthy: secondaryHealthState.healthy,
+        ecosystemTotalCount: reg.ecosystemTotalCount,
+        integrations: reg.integrations
+      });
     }
 
     return sendJson(res, 404, { error: "Route not found." });

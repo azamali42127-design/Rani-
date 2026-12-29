@@ -286,6 +286,151 @@ class RaniEngineManager {
       answerText: `Yes sir, confirmed '${record.actionType}'. Request logged safely for operator execution.`
     };
   }
+
+  ensureIntelligenceStores() {
+    if (!this.executedTasks) this.executedTasks = new Map();
+    if (!this.errorRepairLog) this.errorRepairLog = [];
+  }
+
+  pruneExecutedTasks() {
+    this.ensureIntelligenceStores();
+    const cutoff = Date.now() - 30 * 60 * 1000;
+    for (const [id, rec] of this.executedTasks.entries()) {
+      if ((rec.updatedAtMs || 0) < cutoff) this.executedTasks.delete(id);
+    }
+  }
+
+  recordDiagnosticEvent({ httpCode = 0, component = "server", errorMessage = "", rootCause = "", repairAction = "", verified = false }) {
+    this.ensureIntelligenceStores();
+    const entry = {
+      id: `diag_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+      timestamp: new Date().toISOString(),
+      httpCode: Number(httpCode) || 0,
+      component: String(component || "server").slice(0, 60),
+      errorMessage: String(errorMessage || "").replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]").slice(0, 240),
+      rootCause: String(rootCause || "").slice(0, 160),
+      repairAction: String(repairAction || "").slice(0, 160),
+      verified: Boolean(verified)
+    };
+    this.errorRepairLog.unshift(entry);
+    if (this.errorRepairLog.length > 40) this.errorRepairLog.length = 40;
+    return entry;
+  }
+
+  checkOrReserveTask(taskId, engineId) {
+    this.pruneExecutedTasks();
+    const cleanId = String(taskId || "").trim().slice(0, 120);
+    if (!cleanId) return { reserved: true, duplicate: false, existing: null };
+    const existing = this.executedTasks.get(cleanId);
+    if (existing) {
+      return { reserved: false, duplicate: true, existing };
+    }
+    this.executedTasks.set(cleanId, {
+      taskId: cleanId,
+      engineId: String(engineId || "master_controller"),
+      status: "RUNNING",
+      result: null,
+      updatedAtMs: Date.now()
+    });
+    return { reserved: true, duplicate: false, existing: null };
+  }
+
+  completeReservedTask(taskId, status, result) {
+    this.ensureIntelligenceStores();
+    const cleanId = String(taskId || "").trim().slice(0, 120);
+    if (!cleanId) return;
+    this.executedTasks.set(cleanId, {
+      taskId: cleanId,
+      engineId: result?.engineUsed || "master_controller",
+      status: String(status || "COMPLETED"),
+      result,
+      updatedAtMs: Date.now()
+    });
+  }
+
+  getUnifiedRegistrySnapshot({ serverRole = "primary", publicUrl = "", secondaryUrl = "", secondaryHealthy = false, geminiConfigured = false }) {
+    this.ensureIntelligenceStores();
+    const extraEcosystem = [
+      ["security_engine", "Security Engine (23rd)", "Voice check, 2-step login, brute-force lock & auto-lockdown", ["security", "voice_lock", "otp", "lockdown"], "android_primary"],
+      ["security_guard", "Security Guard Engine", "Injection guard, audit log & acoustic hook", ["security", "injection_guard"], "android_primary"],
+      ["auto_run", "Auto Run Coordinator", "Sequential multi-engine planner, coder, image & review pipeline", ["auto_run", "orchestration"], "android_primary"],
+      ["design_team", "Design Studio Team", "4-agent parallel Designer, Gift, Frame & Entry studio", ["design", "gift", "frame", "entry"], "shared"],
+      ["customer_finder", "Customer Finder Engine", "Discovers target communities & leads", ["leads", "community"], "android_primary"],
+      ["customer_dealing", "Customer Dealing Engine", "Coin rate, bonus & escalation assistant", ["sales", "deals"], "android_primary"],
+      ["room_voices", "Room Voices Engine", "Multi-speaker turn tracking (up to 50 users)", ["rooms", "voice"], "android_primary"],
+      ["room_admin", "Room Admin Engine", "Room rules & support tickets (live connector placeholder)", ["rooms", "admin"], "android_placeholder"]
+    ];
+
+    const coreList = Array.from(this.engines.values()).map((e) => ({
+      id: e.id,
+      name: e.name,
+      description: e.description,
+      capabilities: [e.id],
+      serverLocation: serverRole === "secondary" ? "bari_rani_railway" : "chhoti_rani_node",
+      endpoint: "/api/borrow/run",
+      availability: e.state === "awake" ? "busy" : "available",
+      healthStatus: "healthy",
+      authStatus: "bearer_or_public_policy",
+      executionStatus: e.state,
+      remotelyAccessible: true,
+      runs: e.runs,
+      lastWokeAtMs: e.lastWokeAtMs,
+      lastSleptAtMs: e.lastSleptAtMs
+    }));
+
+    const extraList = extraEcosystem.map(([id, name, description, capabilities, location]) => ({
+      id,
+      name,
+      description,
+      capabilities,
+      serverLocation: location,
+      endpoint: location === "shared" ? "/api/design/run" : "local_android_only",
+      availability: location === "android_placeholder" ? "unavailable" : (location === "shared" ? "available" : "remote_android"),
+      healthStatus: location === "android_placeholder" ? "not_connected" : "installed",
+      authStatus: location === "shared" ? "bearer_or_public_policy" : "device_local",
+      executionStatus: "sleeping",
+      remotelyAccessible: location === "shared",
+      runs: 0,
+      lastWokeAtMs: 0,
+      lastSleptAtMs: 0
+    }));
+
+    return {
+      ok: true,
+      registryVersion: "1.0",
+      serverRole,
+      publicUrl,
+      secondaryConfigured: Boolean(secondaryUrl),
+      secondaryHealthy: Boolean(secondaryHealthy),
+      geminiConfigured: Boolean(geminiConfigured),
+      coreBackendEngineCount: coreList.length,
+      ecosystemTotalCount: coreList.length + extraList.length,
+      engines: [...coreList, ...extraList],
+      integrations: {
+        rdi: { status: "NOT_INSTALLED", detail: "No RDI module found in this repository." },
+        rFilter: { status: "NOT_INSTALLED", detail: "No R-Filter module found in this repository." },
+        masterMind138Spec: { status: "SPEC_MISSING", detail: "Original 138-item specification file not present in workspace." }
+      }
+    };
+  }
+
+  getDiagnosticsSummary({ serverRole = "primary", secondaryState = null, geminiConfigured = false }) {
+    this.ensureIntelligenceStores();
+    return {
+      ok: true,
+      serverRole,
+      timestamp: new Date().toISOString(),
+      geminiConfigured: Boolean(geminiConfigured),
+      secondaryServer: secondaryState || { configured: false, healthy: false, status: "not_configured" },
+      recentErrorsAndRepairs: this.errorRepairLog.slice(0, 20),
+      idempotentTasksCached: this.executedTasks.size,
+      integrations: {
+        rdi: { status: "NOT_INSTALLED", reason: "No RDI implementation found in project files." },
+        rFilter: { status: "NOT_INSTALLED", reason: "No R-Filter implementation found in project files." },
+        roomAdminConnector: { status: "PLACEHOLDER", reason: "RoomAdminEngine uses PlaceholderLiveRoomConnector." }
+      }
+    };
+  }
 }
 
 module.exports = { RaniEngineManager, BIG_ACTION_TYPES };

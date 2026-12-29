@@ -88,6 +88,7 @@ object EngineErrorAdvisor {
             s.contains("server") || s.contains("railway") || s.contains("fly.io") -> "server_manager"
             s.contains("code") -> "code_agent"
             s.contains("auto_builder") || s.contains("autobuilder") -> "auto_builder"
+            s.contains("security_engine") || s.contains("security engine") || s.contains("23. security") -> "security_engine"
             s.contains("security") -> "security_guard"
             s.contains("customer_finder") || s.contains("finder") -> "customer_finder"
             s.contains("customer_dealing") || s.contains("dealing") -> "customer_dealing"
@@ -121,6 +122,132 @@ object EngineErrorAdvisor {
         return ENGINE_TITLES[norm] ?: engineId.replace('_', ' ').replaceFirstChar {
             if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
         }.ifBlank { "Engine" }
+    }
+
+    /**
+     * Structured 8-field diagnosis for HTTP, network, auth, database, timeout, and engine errors.
+     */
+    data class HttpErrorDiagnosis(
+        val errorCode: String,
+        val affectedComponent: String,
+        val actualErrorMessage: String,
+        val rootCause: String,
+        val recommendedSolution: String,
+        val requiredPermissionOrConfig: String,
+        val repairAction: String,
+        val isTransientRetryable: Boolean
+    )
+
+    fun diagnoseHttpFailure(
+        httpCode: Int,
+        component: String,
+        rawError: String
+    ): HttpErrorDiagnosis {
+        val cleanMsg = rawError.replace(Regex("Bearer\\s+\\S+", RegexOption.IGNORE_CASE), "Bearer [REDACTED]").trim().take(280)
+        val lower = cleanMsg.lowercase(Locale.US)
+        val comp = titleFor(component)
+        return when {
+            httpCode == 400 || "bad request" in lower -> HttpErrorDiagnosis(
+                errorCode = "HTTP 400",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Bad Request" },
+                rootCause = "Request payload, JSON field, or parameter format was rejected by the server.",
+                recommendedSolution = "Verify required JSON fields and model ID before retrying.",
+                requiredPermissionOrConfig = "Check request format / model compatibility",
+                repairAction = "No blind retry; flag payload for inspection",
+                isTransientRetryable = false
+            )
+            httpCode == 401 || "unauthorized" in lower || "unauthenticated" in lower -> HttpErrorDiagnosis(
+                errorCode = "HTTP 401",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Unauthorized" },
+                rootCause = "Missing, expired, or mismatched Bearer token / API key.",
+                recommendedSolution = "Verify shared SECONDARY_BACKEND_TOKEN matches on Railway & Cloudflare, or sign in again.",
+                requiredPermissionOrConfig = "Valid JWT or SECONDARY_BACKEND_TOKEN",
+                repairAction = "Refresh session token if signed in; otherwise alert owner",
+                isTransientRetryable = false
+            )
+            httpCode == 403 || "forbidden" in lower || "permission_denied" in lower -> HttpErrorDiagnosis(
+                errorCode = "HTTP 403",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Forbidden" },
+                rootCause = "Server rejected access due to missing permission, Firestore rule, or App Check restriction.",
+                recommendedSolution = "Check Google Sign-In state, Firestore rules, and backend token policy.",
+                requiredPermissionOrConfig = "Account permission / App Check attestation",
+                repairAction = "Stop retries and notify owner for permission review",
+                isTransientRetryable = false
+            )
+            httpCode == 404 || "not found" in lower -> HttpErrorDiagnosis(
+                errorCode = "HTTP 404",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Not Found" },
+                rootCause = "Endpoint route or requested AI model ID does not exist on this server.",
+                recommendedSolution = "Switch to backup server running the latest route or verify model ID.",
+                requiredPermissionOrConfig = "Latest Worker/Railway deployment",
+                repairAction = "Fail over to compatible backup server",
+                isTransientRetryable = true
+            )
+            httpCode == 408 || "timeout" in lower || "timed out" in lower -> HttpErrorDiagnosis(
+                errorCode = "HTTP 408 / TIMEOUT",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Request timed out" },
+                rootCause = "Server took too long to wake up or network connection was slow.",
+                recommendedSolution = "Retry once with backup server failover enabled.",
+                requiredPermissionOrConfig = "Stable internet connection",
+                repairAction = "Retry once and route to fastest healthy backup server",
+                isTransientRetryable = true
+            )
+            httpCode == 429 || "quota" in lower || "resource_exhausted" in lower -> HttpErrorDiagnosis(
+                errorCode = "HTTP 429",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Rate limit or quota exceeded" },
+                rootCause = "API free-tier quota or request rate limit was hit.",
+                recommendedSolution = "Wait for rate-limit window reset or fail over to backup server.",
+                requiredPermissionOrConfig = "Backup server or quota reset",
+                repairAction = "Fail over to alternate healthy server automatically",
+                isTransientRetryable = true
+            )
+            httpCode == 500 -> HttpErrorDiagnosis(
+                errorCode = "HTTP 500",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Internal Server Error" },
+                rootCause = "Unhandled exception or missing dependency/env var inside backend server.",
+                recommendedSolution = "Check backend logs and switch temporarily to backup server.",
+                requiredPermissionOrConfig = "Server environment variables & logs",
+                repairAction = "Route traffic to healthy backup server and alert owner",
+                isTransientRetryable = true
+            )
+            httpCode in listOf(502, 503, 504) -> HttpErrorDiagnosis(
+                errorCode = "HTTP $httpCode",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Server unavailable ($httpCode)" },
+                rootCause = "Upstream server is sleeping, restarting, overloaded, or missing a required key.",
+                recommendedSolution = "Fail over to healthy backup server and recheck primary health after cooldown.",
+                requiredPermissionOrConfig = "Backup server online",
+                repairAction = "Switch to backup server and re-probe primary",
+                isTransientRetryable = true
+            )
+            "firestore" in lower || "database" in lower || "sqlite" in lower -> HttpErrorDiagnosis(
+                errorCode = "DATABASE",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg,
+                rootCause = "Database connection, schema, or security rule error.",
+                recommendedSolution = "Verify Google Sign-In session and Firestore security rules.",
+                requiredPermissionOrConfig = "Signed-in owner session",
+                repairAction = "Queue task locally until DB access succeeds",
+                isTransientRetryable = false
+            )
+            else -> HttpErrorDiagnosis(
+                errorCode = if (httpCode > 0) "HTTP $httpCode" else "NETWORK",
+                affectedComponent = comp,
+                actualErrorMessage = cleanMsg.ifBlank { "Network or engine error" },
+                rootCause = "Connection interrupted, DNS failure, or unexpected engine error.",
+                recommendedSolution = "Check internet connectivity and probe backup servers.",
+                requiredPermissionOrConfig = "Internet access (Wi-Fi / Mobile data)",
+                repairAction = "Retry once and switch to healthy backup server",
+                isTransientRetryable = true
+            )
+        }
     }
 
     /**

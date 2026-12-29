@@ -47,6 +47,15 @@ import com.example.engine.AgentManagerEngine
 import com.example.engine.AgentManagerState
 import com.example.engine.AgentOrchestrationEngine
 import com.example.engine.AgentOrchestrationState
+import com.example.engine.LearnedPreferenceEntry
+import com.example.engine.MasterMindLearningEngine
+import com.example.engine.MasterMindLearningState
+import com.example.engine.SystemIntelligenceAlert
+import com.example.engine.SystemIntelligenceBrain
+import com.example.engine.SystemIntelligenceState
+import com.example.engine.ThreeServerLoadBalancer
+import com.example.engine.ThreeServerRole
+import com.example.engine.ThreeServerState
 import com.example.engine.AssistantToolsSuiteEngine
 import com.example.engine.AssistantToolsSuiteState
 import com.example.engine.AutonomousAutomationEngine
@@ -610,6 +619,54 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         }
     )
     val autoRunState: StateFlow<AutoRunState> = autoRunCoordinator.state
+
+    val systemIntelligenceBrain: SystemIntelligenceBrain = SystemIntelligenceBrain(
+        appVersionLabel = "v${com.example.BuildConfig.VERSION_NAME} (${com.example.BuildConfig.VERSION_CODE})",
+        onAlert = { alert -> postIntelligenceAlertNotification(alert) }
+    )
+    val systemIntelligenceState: StateFlow<SystemIntelligenceState> = systemIntelligenceBrain.state
+
+    private val threeServerPrefs by lazy {
+        appContext.getSharedPreferences("rani_three_server_prefs", Context.MODE_PRIVATE)
+    }
+
+    private val learningPrefs by lazy {
+        appContext.getSharedPreferences("rani_learning_prefs", Context.MODE_PRIVATE)
+    }
+
+    val threeServerLoadBalancer: ThreeServerLoadBalancer = ThreeServerLoadBalancer(
+        initialUrls = loadSavedThreeServerUrls(),
+        onPersistUrl = { role, validUrl ->
+            try {
+                threeServerPrefs.edit().putString("url_${role.name}", validUrl).apply()
+            } catch (_: Exception) {
+            }
+        },
+        onFailoverNotice = { message ->
+            postIntelligenceAlertNotification(
+                SystemIntelligenceAlert(
+                    id = "3s_${System.currentTimeMillis()}",
+                    title = "3-Server Architecture Update",
+                    component = "ThreeServerLoadBalancer",
+                    why = message,
+                    actionTaken = "Verified compatible server health & failover state.",
+                    remainingStep = "No manual action needed unless server stays offline.",
+                    severity = "INFO"
+                )
+            )
+            _actionBanner.value = message
+        }
+    )
+    val threeServerState: StateFlow<ThreeServerState> = threeServerLoadBalancer.state
+
+    val masterMindLearningEngine: MasterMindLearningEngine = MasterMindLearningEngine(
+        initialLearningEnabled = try { learningPrefs.getBoolean("learning_enabled", false) } catch (_: Exception) { false },
+        initialEntries = loadSavedLearningEntries(),
+        onPersistState = { enabled, entries ->
+            saveLearningState(enabled, entries)
+        }
+    )
+    val masterMindLearningState: StateFlow<MasterMindLearningState> = masterMindLearningEngine.state
 
     val customerFinderEngine: CustomerFinderEngine = CustomerFinderEngine()
     val customerFinderState: StateFlow<CustomerFinderState> = customerFinderEngine.state
@@ -8673,6 +8730,182 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     fun readAutoRunSummaryAloud(summary: String) {
         if (summary.isNotBlank()) {
             voiceEngine.speak(summary, settings.value.language)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Rani Siyani All-to-All System Intelligence & Real Android Alerts
+    // -------------------------------------------------------------------------
+
+    private fun postIntelligenceAlertNotification(alert: SystemIntelligenceAlert) {
+        try {
+            val channelId = "rani_intelligence_alerts"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = appContext.getSystemService(NotificationManager::class.java)
+                val channel = NotificationChannel(
+                    channelId,
+                    "Rani System Alerts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Alerts for server status, HTTP errors, failover, repairs, and pending approvals."
+                }
+                nm?.createNotificationChannel(channel)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) return
+            }
+            val body = "${alert.component}: ${alert.why} | Action: ${alert.actionTaken} | Next: ${alert.remainingStep}"
+            val notification = NotificationCompat.Builder(appContext, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(alert.title)
+                .setContentText(alert.why)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(if (alert.severity == "HIGH") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(appContext).notify(alert.id.hashCode(), notification)
+        } catch (e: Exception) {
+            Log.w("RaniViewModel", "Failed to post intelligence alert: ${e.message}")
+        }
+    }
+
+    fun probeAllIntelligenceServers() {
+        viewModelScope.launch {
+            val signedInUser = try { FirebaseAuth.getInstance().currentUser } catch (_: Exception) { null }
+            systemIntelligenceBrain.updateFirebaseAuthStatus(signedInUser != null, signedInUser?.email)
+            val result = systemIntelligenceBrain.probeAllServers()
+            _actionBanner.value = "System check complete: ${result.overallStatus}"
+        }
+    }
+
+    fun saveSixthIntelligenceServer(rawUrl: String) {
+        val ok = systemIntelligenceBrain.configureSixthServerUrl(rawUrl)
+        _actionBanner.value = if (ok) {
+            "Saved 6th server URL. Tap Check 6 Servers to verify."
+        } else {
+            "Invalid URL. Please enter a public https:// address."
+        }
+    }
+
+    fun readSmartUpdateReportAloud() {
+        val report = systemIntelligenceBrain.buildUpdateSummaryReport()
+        _actionBanner.value = report
+        voiceEngine.speak(report, settings.value.language)
+    }
+
+    fun checkThreeServers() {
+        viewModelScope.launch {
+            val result = threeServerLoadBalancer.checkAllThreeServers()
+            _actionBanner.value = result.lastCooperationSummary
+        }
+    }
+
+    fun updateThreeServerUrl(role: ThreeServerRole, rawUrl: String) {
+        val ok = threeServerLoadBalancer.updateServerUrl(role, rawUrl)
+        _actionBanner.value = if (ok) {
+            "Updated ${role.label} URL. Tap Check 3 Servers to verify."
+        } else {
+            "Invalid URL for ${role.label}. Enter a public https:// address."
+        }
+    }
+
+    fun setLearningPermission(enabled: Boolean) {
+        masterMindLearningEngine.setLearningPermission(enabled)
+        _actionBanner.value = if (enabled) {
+            "Permission-based learning enabled (secrets remain blocked)."
+        } else {
+            "Learning paused. Existing items stay under owner control."
+        }
+    }
+
+    fun approveLearnedEntry(id: String) {
+        masterMindLearningEngine.approveEntry(id)
+    }
+
+    fun deleteLearnedEntry(id: String) {
+        masterMindLearningEngine.deleteEntry(id)
+    }
+
+    fun clearLearnedEntries() {
+        masterMindLearningEngine.clearAllLearned()
+        _actionBanner.value = "All learned preference entries cleared."
+    }
+
+    fun proposeLearningPreference(content: String, category: String = "owner_pref") {
+        val (ok, msg) = masterMindLearningEngine.proposeOrSavePreference(
+            category = category,
+            content = content,
+            explicitOwnerApproval = false
+        )
+        _actionBanner.value = if (ok) msg else "Blocked: $msg"
+    }
+
+    fun buildReasoningPlanFor(prompt: String) {
+        val plan = masterMindLearningEngine.buildReasoningPlan(prompt)
+        _actionBanner.value = "Plan (${plan.detectedLanguage.label}): ${plan.recommendedEngine} via ${plan.routingDomain.name}"
+    }
+
+    private fun loadSavedThreeServerUrls(): Map<ThreeServerRole, String> {
+        return try {
+            ThreeServerRole.entries.mapNotNull { role ->
+                val raw = threeServerPrefs.getString("url_${role.name}", null)?.trim().orEmpty()
+                if (raw.isNotEmpty()) role to raw else null
+            }.toMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun loadSavedLearningEntries(): List<LearnedPreferenceEntry> {
+        return try {
+            val raw = learningPrefs.getString("entries_json", null) ?: return emptyList()
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    val content = o.optString("content").trim()
+                    if (id.isNotEmpty() && content.isNotEmpty()) {
+                        add(
+                            LearnedPreferenceEntry(
+                                id = id,
+                                category = o.optString("category", "owner_pref"),
+                                content = content,
+                                approvedByOwner = o.optBoolean("approvedByOwner", false),
+                                timestampMs = o.optLong("timestampMs", System.currentTimeMillis())
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveLearningState(enabled: Boolean, entries: List<LearnedPreferenceEntry>) {
+        try {
+            val arr = org.json.JSONArray()
+            entries.take(50).forEach { e ->
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("id", e.id)
+                        put("category", e.category)
+                        put("content", e.content)
+                        put("approvedByOwner", e.approvedByOwner)
+                        put("timestampMs", e.timestampMs)
+                    }
+                )
+            }
+            learningPrefs.edit()
+                .putBoolean("learning_enabled", enabled)
+                .putString("entries_json", arr.toString())
+                .apply()
+        } catch (_: Exception) {
         }
     }
 
