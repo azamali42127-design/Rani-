@@ -171,6 +171,79 @@ object PhoneActionExecutor {
         }
     }
 
+    fun sanitizeEmailRecipient(rawEmail: String): String {
+        val candidate = rawEmail.trim()
+        val emailRegex = Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$")
+        return if (emailRegex.matches(candidate)) candidate else ""
+    }
+
+    /**
+     * Opens Gmail (with fallback to the default email app) using Android's standard
+     * zero-permission ACTION_SENDTO mailto: intent. Never sends emails silently.
+     */
+    fun composeGmailEmail(
+        context: Context,
+        recipientEmail: String,
+        subject: String,
+        body: String
+    ): PhoneExecutionResult {
+        val safeRecipient = sanitizeEmailRecipient(recipientEmail)
+        val uri = if (safeRecipient.isNotEmpty()) {
+            Uri.parse("mailto:${Uri.encode(safeRecipient)}")
+        } else {
+            Uri.parse("mailto:")
+        }
+        return try {
+            val baseIntent = Intent(Intent.ACTION_SENDTO, uri).apply {
+                putExtra(Intent.EXTRA_SUBJECT, subject.trim())
+                putExtra(Intent.EXTRA_TEXT, body.trim())
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val gmailIntent = Intent(baseIntent).apply { setPackage("com.google.android.gm") }
+            if (gmailIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(gmailIntent)
+                PhoneExecutionResult(true, "Opened Gmail compose${if (safeRecipient.isNotEmpty()) " for $safeRecipient" else ""}.")
+            } else {
+                val chooser = Intent.createChooser(baseIntent, "Send Email")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(chooser)
+                PhoneExecutionResult(true, "Gmail not found; opened email app chooser.")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Gmail compose failed", e)
+            PhoneExecutionResult(false, "No email app available on this device.")
+        }
+    }
+
+    /**
+     * Opens the device SMS app pre-filled using standard zero-permission ACTION_SENDTO smsto:.
+     */
+    fun composeSmsMessage(
+        context: Context,
+        recipientOrPhone: String,
+        message: String
+    ): PhoneExecutionResult {
+        val phoneCandidate = if (recipientOrPhone.any { it.isDigit() } && recipientOrPhone.count { it.isLetter() } == 0) {
+            recipientOrPhone.filter { it.isDigit() || it == '+' }
+        } else if (recipientOrPhone.isNotBlank()) {
+            lookupContactPhone(context, recipientOrPhone)?.filter { it.isDigit() || it == '+' }
+        } else {
+            null
+        }
+        return try {
+            val target = if (!phoneCandidate.isNullOrBlank()) "smsto:${Uri.encode(phoneCandidate)}" else "smsto:"
+            val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse(target)).apply {
+                putExtra("sms_body", message.trim())
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(smsIntent)
+            PhoneExecutionResult(true, "Opened SMS compose${if (!phoneCandidate.isNullOrBlank()) " for $phoneCandidate" else ""}.")
+        } catch (e: Exception) {
+            Log.e(TAG, "SMS compose failed", e)
+            PhoneExecutionResult(false, "No SMS app available on this device.")
+        }
+    }
+
     fun setAlarm(context: Context, timeHint: String, label: String): PhoneExecutionResult {
         val parts = Regex("(\\d{1,2})[:.](\\d{2})").find(timeHint)
         val cal = Calendar.getInstance()

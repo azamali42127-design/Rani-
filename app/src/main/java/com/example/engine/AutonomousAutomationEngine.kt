@@ -356,12 +356,54 @@ class AutonomousAutomationEngine(
         }
     }
 
+    /**
+     * Scans automation tasks for entries left stuck in PENDING or RUNNING beyond [maxAgeMs]
+     * (for example after an unexpected app kill or dropped connection) and marks them FAILED
+     * with a clear recovery message so the user can retry safely without duplicate runs.
+     */
+    suspend fun resolveStuckPendingTasks(maxAgeMs: Long = DEFAULT_STUCK_TASK_AGE_MS): Int {
+        val now = System.currentTimeMillis()
+        val stuck = findStuckTasks(
+            tasks = tasksWithSteps.value.map { it.task },
+            activeTaskId = _activeTaskId.value,
+            nowMs = now,
+            maxAgeMs = maxAgeMs
+        )
+        stuck.forEach { task ->
+            repository.updateAutomationTask(
+                task.copy(
+                    status = AutomationTaskStatus.FAILED.name,
+                    reportSummary = "Recovered from stuck ${task.status} state after timeout. Safe to retry.",
+                    updatedAt = now
+                )
+            )
+        }
+        return stuck.size
+    }
+
     fun release() {
         schedulerJob?.cancel()
         scope.cancel()
     }
 
     companion object {
+        const val DEFAULT_STUCK_TASK_AGE_MS = 10 * 60_000L
+
+        fun findStuckTasks(
+            tasks: List<AutomationTaskEntity>,
+            activeTaskId: Long?,
+            nowMs: Long,
+            maxAgeMs: Long = DEFAULT_STUCK_TASK_AGE_MS
+        ): List<AutomationTaskEntity> {
+            return tasks.filter { task ->
+                val isPendingOrRunning = task.status == AutomationTaskStatus.PENDING.name ||
+                    task.status == AutomationTaskStatus.RUNNING.name
+                val notActive = activeTaskId == null || task.id != activeTaskId
+                val refTime = maxOf(task.updatedAt, task.lastRunAtEpochMs, task.createdAt)
+                isPendingOrRunning && notActive && (nowMs - refTime) >= maxAgeMs
+            }
+        }
+
         fun computeRetryBackoffMs(attempt: Int): Long {
             val safe = attempt.coerceIn(1, 5)
             val base = 1500L shl (safe - 1)

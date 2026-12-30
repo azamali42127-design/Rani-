@@ -556,7 +556,9 @@ fun SystemIntelligenceDashboardCard(
                                         )
                                         Text(
                                             text = entry.content,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                textDirection = com.example.ui.UrduRtlUtils.resolveTextDirection(entry.content)
+                                            ),
                                             color = Color.White,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis

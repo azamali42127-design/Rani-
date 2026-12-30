@@ -81,7 +81,7 @@ data class SystemIntelligenceAlert(
 data class SystemIntelligenceState(
     val overallStatus: String = "NOT_CHECKED",
     val isProbing: Boolean = false,
-    val appVersionLabel: String = "v1.15 (16)",
+    val appVersionLabel: String = "v1.16 (17)",
     val servers: List<ManagedServerNode> = SystemIntelligenceBrain.defaultSixServers(),
     val smallRaniAiEnginesCount: Int = 23,
     val creatorEnginesCount: Int = 6,
@@ -110,7 +110,7 @@ data class SystemIntelligenceState(
  * Never fabricates green statuses or stores credentials/secrets.
  */
 class SystemIntelligenceBrain(
-    private val appVersionLabel: String = "v1.15 (16)",
+    private val appVersionLabel: String = "v1.16 (17)",
     private val healthChecker: suspend (String) -> RaniFlyBackendClient.BackendApiResult<RaniFlyBackendClient.BackendHealthResponse> = { url ->
         RaniFlyBackendClient.checkHealth(url, RaniFlyBackendClient.DEFAULT_FAILOVER_TIMEOUT_MS)
     },

@@ -8777,9 +8777,46 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val signedInUser = try { FirebaseAuth.getInstance().currentUser } catch (_: Exception) { null }
             systemIntelligenceBrain.updateFirebaseAuthStatus(signedInUser != null, signedInUser?.email)
+            val recoveredCount = try { automationEngine.resolveStuckPendingTasks() } catch (_: Exception) { 0 }
             val result = systemIntelligenceBrain.probeAllServers()
-            _actionBanner.value = "System check complete: ${result.overallStatus}"
+            val stuckNote = if (recoveredCount > 0) " • Recovered $recoveredCount stuck task(s)" else ""
+            _actionBanner.value = "System check complete: ${result.overallStatus}$stuckNote"
         }
+    }
+
+    fun buildMasterMindAudit(): com.example.engine.MasterMindAuditSnapshot {
+        val mic = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val cam = ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val loc = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val stuck = com.example.engine.AutonomousAutomationEngine.findStuckTasks(
+            tasks = automationEngine.tasksWithSteps.value.map { it.task },
+            activeTaskId = automationEngine.activeTaskId.value,
+            nowMs = System.currentTimeMillis()
+        ).size
+        return com.example.engine.MasterMindController.buildAuditSnapshot(
+            threeServerState = threeServerState.value,
+            stuckTasksCount = stuck,
+            micGranted = mic,
+            cameraGranted = cam,
+            locationGranted = loc,
+            notificationsGranted = notif
+        )
+    }
+
+    fun openGmailCompose(recipientEmail: String, subject: String, body: String) {
+        val res = PhoneActionExecutor.composeGmailEmail(appContext, recipientEmail, subject, body)
+        _actionBanner.value = res.statusHindi
+    }
+
+    fun openSmsCompose(recipientOrPhone: String, message: String) {
+        val res = PhoneActionExecutor.composeSmsMessage(appContext, recipientOrPhone, message)
+        _actionBanner.value = res.statusHindi
     }
 
     fun saveSixthIntelligenceServer(rawUrl: String) {

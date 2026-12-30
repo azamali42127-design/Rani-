@@ -829,6 +829,9 @@ function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Rani-Client, X-Rani-Hop",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -882,8 +885,10 @@ const server = http.createServer(async (req, res) => {
 
   if (method === "OPTIONS") {
     res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Rani-Client"
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Rani-Client, X-Rani-Hop",
+      "Access-Control-Max-Age": "86400"
     });
     return res.end();
   }
@@ -1166,10 +1171,16 @@ const server = http.createServer(async (req, res) => {
     if (method === "POST" && path === "/api/engines/run") {
       const body = await readJsonBody(req);
       const taskPayload = {
-        engine: body.engine,
-        prompt: body.prompt || body.command || body.instruction || "",
-        actionType: body.actionType || ""
+        engine: typeof body.engine === "string" ? body.engine.trim() : "",
+        prompt: String(body.prompt || body.command || body.instruction || "").trim(),
+        actionType: typeof body.actionType === "string" ? body.actionType.trim() : ""
       };
+      if (!taskPayload.engine && !taskPayload.prompt && !taskPayload.actionType) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Missing required fields: provide at least 'prompt', 'engine', or 'actionType'."
+        });
+      }
       const forwarded = await forwardEngineTaskToSecondary(taskPayload);
       if (forwarded.ok) {
         return sendJson(res, 200, forwarded.data);
