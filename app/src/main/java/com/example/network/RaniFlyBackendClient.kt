@@ -1089,6 +1089,250 @@ object RaniFlyBackendClient {
         }
     }
 
+    data class RemoteMemorySnapshot(
+        val overall: String,
+        val storageDriver: String,
+        val persistent: Boolean,
+        val ltmActive: Int,
+        val ltmPending: Int,
+        val turns: Int,
+        val contexts: Int,
+        val reflections: Int,
+        val openConflicts: Int,
+        val orchestrations: Int,
+        val timestamp: String
+    )
+
+    data class RemoteEngineEntry(
+        val id: String,
+        val name: String,
+        val state: String,
+        val runs: Int,
+        val lastSummary: String
+    )
+
+    data class RemoteEnginesSnapshot(
+        val policy: String,
+        val totalEngines: Int,
+        val activeEngines: List<String>,
+        val sleepingEngines: List<String>,
+        val engines: List<RemoteEngineEntry>
+    )
+
+    data class RemoteTeamTalkMessage(
+        val id: String,
+        val fromId: String,
+        val toId: String,
+        val kind: String,
+        val text: String,
+        val timestamp: String
+    )
+
+    data class RemoteTeamTalkSnapshot(
+        val countBadge: String,
+        val runningCount: Int,
+        val totalCount: Int,
+        val failedCount: Int,
+        val messages: List<RemoteTeamTalkMessage>
+    )
+
+    fun parseRemoteMemorySnapshotJson(rawBody: String): RemoteMemorySnapshot? {
+        val trimmed = rawBody.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val json = JSONObject(trimmed)
+            if (!json.has("storageDriver") || !json.has("overall")) return null
+            val counts = json.optJSONObject("counts")
+            RemoteMemorySnapshot(
+                overall = json.optString("overall", "UNKNOWN"),
+                storageDriver = json.optString("storageDriver", "unknown"),
+                persistent = json.optBoolean("persistent", false),
+                ltmActive = counts?.optInt("ltmActive", 0) ?: 0,
+                ltmPending = counts?.optInt("ltmPending", 0) ?: 0,
+                turns = counts?.optInt("turns", 0) ?: 0,
+                contexts = counts?.optInt("contexts", 0) ?: 0,
+                reflections = counts?.optInt("reflections", 0) ?: 0,
+                openConflicts = counts?.optInt("openConflicts", 0) ?: 0,
+                orchestrations = counts?.optInt("orchestrations", 0) ?: 0,
+                timestamp = json.optString("timestamp", "")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun parseRemoteEnginesSnapshotJson(rawBody: String): RemoteEnginesSnapshot? {
+        val trimmed = rawBody.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val json = JSONObject(trimmed)
+            val arr = json.optJSONArray("engines") ?: return null
+            val engines = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    add(
+                        RemoteEngineEntry(
+                            id = id,
+                            name = o.optString("name", id),
+                            state = o.optString("state", "sleeping"),
+                            runs = o.optInt("runs", 0),
+                            lastSummary = o.optString("lastSummary", "")
+                        )
+                    )
+                }
+            }
+            val activeArr = json.optJSONArray("activeEngines")
+            val active = buildList {
+                if (activeArr != null) {
+                    for (i in 0 until activeArr.length()) {
+                        activeArr.optString(i, "").takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+            }
+            val sleepingArr = json.optJSONArray("sleepingEngines")
+            val sleeping = buildList {
+                if (sleepingArr != null) {
+                    for (i in 0 until sleepingArr.length()) {
+                        sleepingArr.optString(i, "").takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+            }
+            RemoteEnginesSnapshot(
+                policy = json.optString("policy", "wake_only_needed_sleep_after_work"),
+                totalEngines = json.optInt("totalEngines", engines.size),
+                activeEngines = active,
+                sleepingEngines = sleeping,
+                engines = engines
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun parseRemoteTeamTalkSnapshotJson(rawBody: String): RemoteTeamTalkSnapshot? {
+        val trimmed = rawBody.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val json = JSONObject(trimmed)
+            if (!json.has("totalCount") && !json.has("countBadge")) return null
+            val msgArr = json.optJSONArray("messages")
+            val msgs = buildList {
+                if (msgArr != null) {
+                    for (i in 0 until minOf(msgArr.length(), 25)) {
+                        val o = msgArr.optJSONObject(i) ?: continue
+                        add(
+                            RemoteTeamTalkMessage(
+                                id = o.optString("id", "btt_$i"),
+                                fromId = o.optString("fromId", "unknown"),
+                                toId = o.optString("toId", "ALL"),
+                                kind = o.optString("kind", "STATUS"),
+                                text = o.optString("text", ""),
+                                timestamp = o.optString("timestamp", "")
+                            )
+                        )
+                    }
+                }
+            }
+            RemoteTeamTalkSnapshot(
+                countBadge = json.optString("countBadge", "0 of 0 running"),
+                runningCount = json.optInt("runningCount", 0),
+                totalCount = json.optInt("totalCount", 0),
+                failedCount = json.optInt("failedCount", 0),
+                messages = msgs
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun <T> getJsonEndpoint(
+        baseUrl: String,
+        path: String,
+        timeoutMs: Int,
+        maxChars: Int,
+        parser: (String) -> T?
+    ): BackendApiResult<T> = withContext(Dispatchers.IO) {
+        val cleanBase = validateHttpsBaseUrl(baseUrl)
+            ?: return@withContext BackendApiResult.Failure("Invalid HTTPS backend URL.")
+        val started = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$cleanBase$path")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+                readTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-Rani-Client", "chhoti-rani-android")
+            }
+            val code = conn.responseCode
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { readBounded(it, maxChars) }.orEmpty()
+            if (code in 200..299) {
+                val parsed = parser(body)
+                if (parsed != null) {
+                    return@withContext BackendApiResult.Success(parsed, code, latency)
+                }
+                return@withContext BackendApiResult.Failure(
+                    message = "NON_JSON_OR_OLD_DEPLOY",
+                    httpCode = code,
+                    latencyMs = latency
+                )
+            }
+            BackendApiResult.Failure(
+                message = "HTTP $code",
+                httpCode = code,
+                latencyMs = latency
+            )
+        } catch (e: Exception) {
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            BackendApiResult.Failure(
+                message = e.localizedMessage?.take(120) ?: "Unreachable",
+                httpCode = 0,
+                latencyMs = latency,
+                isNetworkOrTimeout = true
+            )
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun fetchRemoteMemorySnapshot(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<RemoteMemorySnapshot> = getJsonEndpoint(
+        baseUrl = baseUrl,
+        path = "/api/memory/status",
+        timeoutMs = timeoutMs,
+        maxChars = 8192,
+        parser = ::parseRemoteMemorySnapshotJson
+    )
+
+    suspend fun fetchRemoteEnginesSnapshot(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<RemoteEnginesSnapshot> = getJsonEndpoint(
+        baseUrl = baseUrl,
+        path = PATH_ENGINES_STATUS,
+        timeoutMs = timeoutMs,
+        maxChars = 24576,
+        parser = ::parseRemoteEnginesSnapshotJson
+    )
+
+    suspend fun fetchRemoteTeamTalkSnapshot(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<RemoteTeamTalkSnapshot> = getJsonEndpoint(
+        baseUrl = baseUrl,
+        path = "/api/team-talk",
+        timeoutMs = timeoutMs,
+        maxChars = 16384,
+        parser = ::parseRemoteTeamTalkSnapshotJson
+    )
+
     private fun readBounded(stream: InputStream, maxChars: Int): String {
         val sb = StringBuilder()
         BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->

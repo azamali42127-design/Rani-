@@ -14,7 +14,9 @@ val SaffronGold = Color(0xFF22D3EE) // Primary accent shifted to Electric Cyan
 val LotusCoral = Color(0xFFEC4899)  // Secondary accent Neon Magenta
 val ElectricCyan = Color(0xFF22D3EE)
 val EmeraldSuccess = Color(0xFF10B981)
+val AmberWaiting = Color(0xFFFACC15)
 val CrimsonAlert = Color(0xFFEF4444)
+val SlateOffline = Color(0xFF64748B)
 
 val InkLight = Color(0xFFF5F3FF)
 val InkMuted = Color(0xFFA5B4FC)

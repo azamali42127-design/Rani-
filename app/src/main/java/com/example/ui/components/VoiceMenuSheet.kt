@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -119,6 +120,7 @@ fun VoiceMenuSheet(
     onOpenBilingual: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenFiveNewEngines: () -> Unit = {},
+    onOpenCommandCentre: () -> Unit = {},
     onToggleCameraShare: () -> Unit,
     onFlipCamera: () -> Unit,
     onToggleScreenShare: () -> Unit,
@@ -308,6 +310,14 @@ fun VoiceMenuSheet(
                 }
                 MenuTile("Settings", Icons.Rounded.Settings, LotusCoral, "menu_open_settings", Modifier.weight(1f)) {
                     onDismiss(); onOpenSettings()
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MenuTile("Command", Icons.Rounded.Hub, ElectricCyan, "menu_nav_command_centre", Modifier.weight(1f)) {
+                    onDismiss(); onOpenCommandCentre()
                 }
             }
             Row(

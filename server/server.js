@@ -7,6 +7,7 @@ const { RaniTeamOrchestrator, CORE_TASK_MODEL } = require("./teamOrchestrator");
 const { RaniFrameworkRouter } = require("./frameworkRouter");
 const { listCheckpoints } = require("./langgraphEngine");
 const { CollectiveMemorySystem } = require("./collectiveMemory");
+const { BackendEngineTeamTalkBus } = require("./engineTeamTalk");
 
 const PORT = Number.parseInt(process.env.PORT || "8080", 10);
 const NODE_ENV = process.env.NODE_ENV || "development";
@@ -35,6 +36,7 @@ const engineManager = new RaniEngineManager();
 const teamOrchestrator = new RaniTeamOrchestrator({ engineManager, coreModel: CORE_TASK_MODEL });
 const frameworkRouter = new RaniFrameworkRouter();
 const collectiveMemory = new CollectiveMemorySystem({ engineManager, teamOrchestrator });
+const teamTalkBus = new BackendEngineTeamTalkBus({ collectiveMemory });
 
 // In-memory stores (zero prototype pollution via Map)
 const otpStore = new Map(); // normalizedIdentifier -> { hash, channel, attempts, expiresAtMs }
@@ -1814,6 +1816,23 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, result.ok ? 200 : 400, result);
     }
 
+    // 19. Shared Engine Team-Talk Bus (engines speak, listen, ask Memory, Master Mind decides)
+    if (method === "GET" && path === "/api/team-talk") {
+      return sendJson(res, 200, teamTalkBus.getSnapshot());
+    }
+
+    if (method === "POST" && path === "/api/team-talk/run") {
+      const body = await readJsonBody(req);
+      const summary = secondaryHealthState.configured
+        ? `Peer ${secondaryHealthState.status || "unchecked"} (HTTP ${secondaryHealthState.httpCode || 0})`
+        : "Local backend healthy; peer URL optional";
+      const out = teamTalkBus.runServerCheckDialogue({
+        prompt: String(body.prompt || "check the server"),
+        serverStatusSummary: String(body.serverStatusSummary || summary)
+      });
+      return sendJson(res, 200, out);
+    }
+
     return sendJson(res, 404, { error: "Route not found." });
   } catch (err) {
     if (err.message === "BODY_TOO_LARGE") {
@@ -1856,5 +1875,6 @@ module.exports = {
   triggerAutoRedeployAllServices,
   secondaryHealthState,
   getSecondarySnapshot,
-  collectiveMemory
+  collectiveMemory,
+  teamTalkBus
 };

@@ -127,6 +127,7 @@ private enum class PendingMicAction {
 class MainActivity : ComponentActivity() {
     private var raniViewModelRef: RaniViewModel? = null
     private var latestIncomingAuthLink = mutableStateOf<String?>(null)
+    private var latestOpenCommandCentre = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -139,6 +140,9 @@ class MainActivity : ComponentActivity() {
 
         intent?.dataString?.let { link ->
             latestIncomingAuthLink.value = link
+        }
+        if (intent?.action == com.example.service.RaniFloatingBarService.ACTION_OPEN_COMMAND_CENTRE) {
+            latestOpenCommandCentre.value = true
         }
 
         enableEdgeToEdge()
@@ -164,7 +168,9 @@ class MainActivity : ComponentActivity() {
                     RaniAppRoot(
                         viewModel = raniViewModel,
                         incomingEmailLink = latestIncomingAuthLink.value,
-                        onConsumeIncomingEmailLink = { latestIncomingAuthLink.value = null }
+                        onConsumeIncomingEmailLink = { latestIncomingAuthLink.value = null },
+                        openCommandCentreFlag = latestOpenCommandCentre.value,
+                        onConsumeOpenCommandCentre = { latestOpenCommandCentre.value = false }
                     )
                 }
             }
@@ -176,6 +182,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         intent.dataString?.let { link ->
             latestIncomingAuthLink.value = link
+        }
+        if (intent.action == com.example.service.RaniFloatingBarService.ACTION_OPEN_COMMAND_CENTRE) {
+            latestOpenCommandCentre.value = true
         }
     }
 
@@ -192,10 +201,18 @@ class MainActivity : ComponentActivity() {
 private fun RaniAppRoot(
     viewModel: RaniViewModel,
     incomingEmailLink: String?,
-    onConsumeIncomingEmailLink: () -> Unit
+    onConsumeIncomingEmailLink: () -> Unit,
+    openCommandCentreFlag: Boolean = false,
+    onConsumeOpenCommandCentre: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? android.app.Activity
+    LaunchedEffect(openCommandCentreFlag) {
+        if (openCommandCentreFlag) {
+            viewModel.navigateTo(NavDestination.COMMAND_CENTRE)
+            onConsumeOpenCommandCentre()
+        }
+    }
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activeNav by viewModel.activeNav.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
@@ -549,7 +566,8 @@ private fun RaniAppRoot(
                     activeNav == NavDestination.IMAGES ||
                     activeNav == NavDestination.DOCS ||
                     activeNav == NavDestination.AGENTS ||
-                    activeNav == NavDestination.TOOLS
+                    activeNav == NavDestination.TOOLS ||
+                    activeNav == NavDestination.COMMAND_CENTRE
             ) {
                 when {
                     !activeInAppUrl.isNullOrBlank() -> viewModel.closeInAppUrl()
@@ -788,6 +806,7 @@ private fun RaniAppRoot(
                     onOpenBilingual = { showBilingualDialog = true },
                     onOpenSettings = { showUnifiedSettings = true },
                     onOpenFiveNewEngines = { showFiveEnginesDialog = true },
+                    onOpenCommandCentre = { viewModel.navigateTo(NavDestination.COMMAND_CENTRE) },
                     onToggleCameraShare = { viewModel.setCameraShareEnabled(!isCameraShareEnabled) },
                     onFlipCamera = { viewModel.flipLiveCallCamera() },
                     onToggleScreenShare = {
@@ -992,6 +1011,7 @@ private fun RaniAppRoot(
                                             NavDestination.DOCS -> "Docs"
                                             NavDestination.AGENTS -> "Engines"
                                             NavDestination.TOOLS -> "Tools"
+                                            NavDestination.COMMAND_CENTRE -> "Command Centre"
                                             else -> "Rani"
                                         },
                                         style = MaterialTheme.typography.titleLarge,
@@ -1081,6 +1101,7 @@ private fun RaniAppRoot(
                                     onDismissDesigns = { viewModel.dismissDesignCards() },
                                     onMarkTaskSeen = { taskId -> viewModel.markRaniTaskSeen(taskId) },
                                     onOpenMenu = { showMenuSheet = true },
+                                    onOpenCommandCentre = { viewModel.navigateTo(NavDestination.COMMAND_CENTRE) },
                                     onGrantMicPermission = {
                                         if (micPermanentlyDenied) {
                                             openAppPermissionSettings(context)
@@ -1282,6 +1303,12 @@ private fun RaniAppRoot(
                                 )
 
                                 NavDestination.CAMERA -> Unit
+
+                                NavDestination.COMMAND_CENTRE -> com.example.ui.components.CommandCentreRoute(
+                                    viewModel = viewModel,
+                                    onOpenSettings = { showUnifiedSettings = true },
+                                    onStatusMessage = { msg -> showAuthSnackbar(msg) }
+                                )
                             }
                         }
                     }

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -190,6 +191,7 @@ fun RaniVoiceStageScreen(
     onDismissDesigns: () -> Unit = {},
     onMarkTaskSeen: (String) -> Unit = {},
     onOpenMenu: () -> Unit,
+    onOpenCommandCentre: () -> Unit = {},
     onGrantMicPermission: () -> Unit,
     onReplayVoice: (String) -> Unit,
     onOpenUrlInApp: (String) -> Unit,
@@ -340,6 +342,18 @@ fun RaniVoiceStageScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenCommandCentre,
+                        modifier = Modifier.testTag("top_command_centre_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Hub,
+                            contentDescription = "Open Command Centre",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
                     IconButton(
                         onClick = onOpenErrorReports,
                         modifier = Modifier.testTag("top_error_reports_button")

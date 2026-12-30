@@ -47,8 +47,13 @@ import com.example.engine.AgentManagerEngine
 import com.example.engine.AgentManagerState
 import com.example.engine.AgentOrchestrationEngine
 import com.example.engine.AgentOrchestrationState
+import com.example.engine.BigRaniConnectionSnapshot
 import com.example.engine.CollectiveMemoryDashboardState
 import com.example.engine.CollectiveMemoryEngine
+import com.example.engine.CommandCentreActivityItem
+import com.example.engine.CommandModuleState
+import com.example.engine.EngineTeamTalkBus
+import com.example.engine.EngineTeamTalkState
 import com.example.engine.LearnedPreferenceEntry
 import com.example.engine.MasterMindController
 import com.example.engine.MasterMindLearningEngine
@@ -207,6 +212,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -237,7 +244,8 @@ enum class NavDestination {
     AGENTS,
     TOOLS,
     CAMERA,
-    LIVE_CALL
+    LIVE_CALL,
+    COMMAND_CENTRE
 }
 
 @OptIn(PublicPreviewAPI::class)
@@ -677,6 +685,19 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _selfDiagnosticState = MutableStateFlow<SelfDiagnosticSnapshot?>(null)
     val selfDiagnosticState: StateFlow<SelfDiagnosticSnapshot?> = _selfDiagnosticState.asStateFlow()
+
+    val teamTalkState: StateFlow<EngineTeamTalkState> = EngineTeamTalkBus.state
+
+    private val _commandCentreBigRaniState = MutableStateFlow(BigRaniConnectionSnapshot())
+    val commandCentreBigRaniState: StateFlow<BigRaniConnectionSnapshot> = _commandCentreBigRaniState.asStateFlow()
+
+    private val _commandCentreSyncEvents = MutableStateFlow<List<CommandCentreActivityItem>>(emptyList())
+    val commandCentreSyncEvents: StateFlow<List<CommandCentreActivityItem>> = _commandCentreSyncEvents.asStateFlow()
+
+    private val _recentCollectiveLogs = MutableStateFlow<List<com.example.data.CollectiveOrchestrationLogEntity>>(emptyList())
+    val recentCollectiveLogs: StateFlow<List<com.example.data.CollectiveOrchestrationLogEntity>> = _recentCollectiveLogs.asStateFlow()
+
+    private var lastCommandCentreSyncMs: Long = 0L
 
     val customerFinderEngine: CustomerFinderEngine = CustomerFinderEngine()
     val customerFinderState: StateFlow<CustomerFinderState> = customerFinderEngine.state
@@ -8894,6 +8915,247 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 if (acceptNew) "Conflict resolved: accepted updated memory." else "Conflict resolved: kept existing memory."
             } else {
                 "Conflict could not be resolved (already handled)."
+            }
+        }
+    }
+
+    private fun speakTeamUpdateIfAllowed(text: String, critical: Boolean) {
+        val allowed = EngineTeamTalkBus.shouldSpeakProactively(
+            critical = critical,
+            isLiveCallActive = isLiveCallActive.value,
+            isDrivingMode = settings.value.driveModeEnabled
+        )
+        if (allowed) {
+            voiceEngine.speak(text, settings.value.language)
+        }
+    }
+
+    fun runTeamServerCheck() {
+        viewModelScope.launch {
+            val lastNote = try {
+                db.collectiveMemoryDao().getRecentReflections(3)
+                    .firstOrNull { it.content.isNotBlank() }?.content.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val onlineCount = threeServerState.value.servers.count { it.health == com.example.engine.ThreeServerHealth.ONLINE }
+            val summary = "3-server online: $onlineCount/3 • 6-server: ${systemIntelligenceState.value.overallStatus}"
+            val decision = EngineTeamTalkBus.runServerCheckTeamDialogue(
+                lastKnownMemoryProblem = lastNote,
+                liveServerSummary = summary,
+                hasCrashToRepair = false,
+                onSaveLesson = { note ->
+                    collectiveMemoryEngine.saveLongTermMemory(
+                        assistantId = "shared",
+                        memoryKey = "last_server_check",
+                        category = "diagnostics",
+                        content = note,
+                        approved = true,
+                        priority = 3
+                    )
+                },
+                onSpeak = { line, critical -> speakTeamUpdateIfAllowed(line, critical) }
+            )
+            _actionBanner.value = decision
+        }
+    }
+
+    fun runTeamTestAllEngines() {
+        viewModelScope.launch {
+            val onlineCount = threeServerState.value.servers.count { it.health == com.example.engine.ThreeServerHealth.ONLINE }
+            val lastNote = try {
+                db.collectiveMemoryDao().getRecentReflections(1).firstOrNull()?.content.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val summary = EngineTeamTalkBus.runParallelEngineTest(
+                serverSummary = "3-server online: $onlineCount/3",
+                lastMemoryNote = lastNote.ifBlank { "No prior incident" },
+                onSaveLesson = { note ->
+                    collectiveMemoryEngine.runCollectivePipeline(
+                        assistantId = "chhoti_rani",
+                        sessionId = "command_centre",
+                        prompt = note,
+                        saveLessonToLtm = false,
+                        verifiedOutcome = true
+                    )
+                },
+                onSpeak = { line, critical -> speakTeamUpdateIfAllowed(line, critical) }
+            )
+            _actionBanner.value = summary
+        }
+    }
+
+    fun runTeamAutoRepairDemo() {
+        viewModelScope.launch {
+            EngineTeamTalkBus.markNodeFailed(
+                nodeId = "server_monitor",
+                errorSummary = "Watchdog heartbeat stopped",
+                autoRepairServerCrash = true,
+                onSpeak = { line, critical -> speakTeamUpdateIfAllowed(line, critical) }
+            )
+            _actionBanner.value = "Sir, the Server Watch engine had stopped, I have started it again."
+        }
+    }
+
+    fun resolveTeamBigAction(approved: Boolean) {
+        val note = EngineTeamTalkBus.resolvePendingApproval(approved) { line, critical ->
+            speakTeamUpdateIfAllowed(line, critical)
+        }
+        _actionBanner.value = note
+    }
+
+    private fun recordCommandCentreSyncEvent(
+        source: String,
+        title: String,
+        detail: String,
+        state: CommandModuleState
+    ) {
+        val now = System.currentTimeMillis()
+        val item = CommandCentreActivityItem(
+            id = "sync_${now}_${source.hashCode()}",
+            timestampMs = now,
+            source = source,
+            title = title,
+            detail = detail.take(160),
+            state = state
+        )
+        _commandCentreSyncEvents.value = (listOf(item) + _commandCentreSyncEvents.value).take(20)
+    }
+
+    /**
+     * Fetches live status from the existing Big Rani backend endpoints without
+     * fabricating responses or opening Big Rani's admin interface inside Chhoti Rani.
+     */
+    fun syncCommandCentreFromBigRani(userInitiated: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!userInitiated && _commandCentreBigRaniState.value.isSyncing) return
+        if (!userInitiated && lastCommandCentreSyncMs > 0L && (now - lastCommandCentreSyncMs) < 3_500L) return
+        lastCommandCentreSyncMs = now
+
+        val bigRaniUrl = threeServerState.value.servers
+            .firstOrNull { it.role == ThreeServerRole.BIG_RANI_MAIN }
+            ?.url
+            ?.takeIf { it.startsWith("https://") }
+            ?: RaniFlyBackendClient.DEFAULT_BACKEND_BASE_URL
+
+        viewModelScope.launch {
+            _commandCentreBigRaniState.value = _commandCentreBigRaniState.value.copy(
+                baseUrl = bigRaniUrl,
+                isSyncing = true
+            )
+
+            // Always refresh real local Room memory counts & orchestration logs.
+            try {
+                collectiveMemoryEngine.refreshDiagnostics()
+                _recentCollectiveLogs.value = db.collectiveMemoryDao().getRecentLogs()
+            } catch (_: Exception) {
+                // Non-fatal; keep existing local snapshot.
+            }
+
+            coroutineScope {
+                val healthDeferred = async { RaniFlyBackendClient.checkHealth(bigRaniUrl) }
+                val enginesDeferred = async { RaniFlyBackendClient.fetchRemoteEnginesSnapshot(bigRaniUrl) }
+                val memoryDeferred = async { RaniFlyBackendClient.fetchRemoteMemorySnapshot(bigRaniUrl) }
+                val teamDeferred = async { RaniFlyBackendClient.fetchRemoteTeamTalkSnapshot(bigRaniUrl) }
+
+                val healthRes = healthDeferred.await()
+                val enginesRes = enginesDeferred.await()
+                val memoryRes = memoryDeferred.await()
+                val teamRes = teamDeferred.await()
+
+                val completedAt = System.currentTimeMillis()
+                val healthOk = healthRes is RaniFlyBackendClient.BackendApiResult.Success && healthRes.data.healthy
+                val latency = when (healthRes) {
+                    is RaniFlyBackendClient.BackendApiResult.Success -> healthRes.latencyMs
+                    is RaniFlyBackendClient.BackendApiResult.Failure -> healthRes.latencyMs
+                }
+                val healthCode = when (healthRes) {
+                    is RaniFlyBackendClient.BackendApiResult.Success -> healthRes.httpCode
+                    is RaniFlyBackendClient.BackendApiResult.Failure -> healthRes.httpCode
+                }
+
+                val enginesSnap = (enginesRes as? RaniFlyBackendClient.BackendApiResult.Success)?.data
+                val memorySnap = (memoryRes as? RaniFlyBackendClient.BackendApiResult.Success)?.data
+                val teamSnap = (teamRes as? RaniFlyBackendClient.BackendApiResult.Success)?.data
+
+                val enginesNote = when (enginesRes) {
+                    is RaniFlyBackendClient.BackendApiResult.Success ->
+                        "${enginesRes.data.activeEngines.size}/${enginesRes.data.totalEngines} awake"
+                    is RaniFlyBackendClient.BackendApiResult.Failure -> enginesRes.message
+                }
+                val memoryNote = when (memoryRes) {
+                    is RaniFlyBackendClient.BackendApiResult.Success ->
+                        "${memoryRes.data.overall} (${memoryRes.data.storageDriver})"
+                    is RaniFlyBackendClient.BackendApiResult.Failure -> memoryRes.message
+                }
+                val teamNote = when (teamRes) {
+                    is RaniFlyBackendClient.BackendApiResult.Success -> teamRes.data.countBadge
+                    is RaniFlyBackendClient.BackendApiResult.Failure -> teamRes.message
+                }
+
+                val overallState = when {
+                    healthOk && (enginesSnap != null || memorySnap != null || teamSnap != null) ->
+                        CommandModuleState.RUNNING
+                    healthOk -> CommandModuleState.WAITING
+                    healthRes is RaniFlyBackendClient.BackendApiResult.Failure && healthRes.isNetworkOrTimeout ->
+                        CommandModuleState.OFFLINE
+                    else -> CommandModuleState.ERROR
+                }
+                val statusLabel = when {
+                    healthOk && enginesSnap != null && memorySnap != null -> "Online"
+                    healthOk -> "Connected (partial)"
+                    healthRes is RaniFlyBackendClient.BackendApiResult.Failure && healthRes.isNetworkOrTimeout -> "Offline"
+                    else -> "HTTP $healthCode"
+                }
+
+                val updated = BigRaniConnectionSnapshot(
+                    baseUrl = bigRaniUrl,
+                    overallState = overallState,
+                    statusLabel = statusLabel,
+                    latencyMs = latency,
+                    healthHttpCode = healthCode,
+                    healthSummary = when (healthRes) {
+                        is RaniFlyBackendClient.BackendApiResult.Success ->
+                            "v${healthRes.data.version} • ${healthRes.data.status}"
+                        is RaniFlyBackendClient.BackendApiResult.Failure -> healthRes.message
+                    },
+                    enginesEndpointOk = enginesSnap != null,
+                    enginesEndpointNote = enginesNote,
+                    memoryEndpointOk = memorySnap != null,
+                    memoryEndpointNote = memoryNote,
+                    teamTalkEndpointOk = teamSnap != null,
+                    teamTalkEndpointNote = teamNote,
+                    remoteMemory = memorySnap,
+                    remoteEngines = enginesSnap,
+                    remoteTeamTalk = teamSnap,
+                    lastSyncMs = completedAt,
+                    isSyncing = false
+                )
+                _commandCentreBigRaniState.value = updated
+
+                // Only log real state transitions or manual refreshes so activity log stays clean & honest.
+                val shouldLog = userInitiated || _commandCentreSyncEvents.value.isEmpty() ||
+                    overallState != CommandModuleState.RUNNING
+                if (shouldLog) {
+                    val summary = buildString {
+                        append("/api/health: ")
+                        append(if (healthOk) "200 (${latency}ms)" else updated.healthSummary)
+                        append(" | engines: ")
+                        append(enginesNote)
+                        append(" | memory: ")
+                        append(memoryNote)
+                    }
+                    recordCommandCentreSyncEvent(
+                        source = "Big Rani Sync",
+                        title = statusLabel,
+                        detail = summary,
+                        state = overallState
+                    )
+                }
+                if (userInitiated) {
+                    _actionBanner.value = "Big Rani: $statusLabel • $enginesNote • memory: $memoryNote"
+                }
             }
         }
     }
