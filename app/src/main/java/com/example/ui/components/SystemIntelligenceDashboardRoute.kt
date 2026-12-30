@@ -14,6 +14,8 @@ fun SystemIntelligenceDashboardRoute(viewModel: RaniViewModel) {
     val state by viewModel.systemIntelligenceState.collectAsStateWithLifecycle()
     val threeServerState by viewModel.threeServerState.collectAsStateWithLifecycle()
     val learningState by viewModel.masterMindLearningState.collectAsStateWithLifecycle()
+    val selfDiagnosticState by viewModel.selfDiagnosticState.collectAsStateWithLifecycle()
+    val collectiveMemoryState by viewModel.collectiveMemoryState.collectAsStateWithLifecycle()
 
     SystemIntelligenceDashboardCard(
         state = state,
@@ -29,6 +31,12 @@ fun SystemIntelligenceDashboardRoute(viewModel: RaniViewModel) {
         onDeleteLearnedEntry = { id -> viewModel.deleteLearnedEntry(id) },
         onClearLearnedEntries = { viewModel.clearLearnedEntries() },
         onAddLearningPreference = { text -> viewModel.proposeLearningPreference(text) },
-        onBuildReasoningPlan = { prompt -> viewModel.buildReasoningPlanFor(prompt) }
+        onBuildReasoningPlan = { prompt -> viewModel.buildReasoningPlanFor(prompt) },
+        selfDiagnosticState = selfDiagnosticState,
+        onRunSelfDiagnostic = { viewModel.runSelfDiagnostic() },
+        collectiveMemoryState = collectiveMemoryState,
+        onRunCollectiveMemoryCheck = { viewModel.runCollectiveMemoryCheck() },
+        onConsolidateCollectiveMemory = { viewModel.consolidateCollectiveMemory() },
+        onResolveCollectiveConflict = { id, accept -> viewModel.resolveCollectiveConflict(id, accept) }
     )
 }

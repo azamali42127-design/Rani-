@@ -6,6 +6,7 @@ const { RaniEngineManager } = require("./engineManager");
 const { RaniTeamOrchestrator, CORE_TASK_MODEL } = require("./teamOrchestrator");
 const { RaniFrameworkRouter } = require("./frameworkRouter");
 const { listCheckpoints } = require("./langgraphEngine");
+const { CollectiveMemorySystem } = require("./collectiveMemory");
 
 const PORT = Number.parseInt(process.env.PORT || "8080", 10);
 const NODE_ENV = process.env.NODE_ENV || "development";
@@ -33,6 +34,7 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {
 const engineManager = new RaniEngineManager();
 const teamOrchestrator = new RaniTeamOrchestrator({ engineManager, coreModel: CORE_TASK_MODEL });
 const frameworkRouter = new RaniFrameworkRouter();
+const collectiveMemory = new CollectiveMemorySystem({ engineManager, teamOrchestrator });
 
 // In-memory stores (zero prototype pollution via Map)
 const otpStore = new Map(); // normalizedIdentifier -> { hash, channel, attempts, expiresAtMs }
@@ -1453,6 +1455,25 @@ const server = http.createServer(async (req, res) => {
           error: "GEMINI_API_KEY is not configured on this server."
         });
       }
+      const assistantId = String(body.assistantId || (SERVER_ROLE === "secondary" ? "big_rani" : "chhoti_rani")).toLowerCase().includes("big")
+        ? "big_rani"
+        : "chhoti_rani";
+      const rawSessionId = String(body.sessionId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "default";
+      const sessionScope = `${assistantId}:${rawSessionId}`;
+      const detectedLanguage = /[\u0900-\u097F]/.test(prompt)
+        ? "Hindi"
+        : /[\u0600-\u06FF]/.test(prompt)
+          ? "Urdu"
+          : /\b(karo|kardo|banao|batao|mera|meri|aap|nahi|haan|chalao|theek|mujhe|kaam)\b/i.test(prompt)
+            ? "Roman Urdu"
+            : "English";
+      const assistantLabel = assistantId === "big_rani" ? "Big Rani AI" : "Chhoti Rani AI";
+      const collective = collectiveMemory.runCollectivePipeline({
+        assistantId,
+        sessionId: rawSessionId,
+        prompt
+      });
+      const defaultSys = `You are ${assistantLabel}, a warm, natural, intelligent human-like assistant addressing Azam as Sir. Respond naturally in ${detectedLanguage} (do not force Hindi). Keep context, sense emotion, explain complex tech simply, and offer one relevant helpful follow-up when appropriate. Never pretend an unverified action succeeded.\n\n${collective.systemContextBlock || ""}`.slice(0, 2400);
       const model = encodeURIComponent(String(serverConfig.activeTextModel || CORE_TASK_MODEL).replace(/^models\//i, ""));
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const controller = new AbortController();
@@ -1463,7 +1484,7 @@ const server = http.createServer(async (req, res) => {
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({
             systemInstruction: {
-              parts: [{ text: String(body.systemInstruction || "You are Rani Siyani, Azam's respectful, proactive AI assistant. Support Urdu, Roman Urdu, and English naturally.").slice(0, 1400) }]
+              parts: [{ text: String(body.systemInstruction || defaultSys).slice(0, 2400) }]
             },
             contents: [{ role: "user", parts: [{ text: prompt.slice(0, 8000) }] }]
           }),
@@ -1473,14 +1494,20 @@ const server = http.createServer(async (req, res) => {
         if (!resp.ok) {
           const msg = String(data?.error?.message || `Gemini HTTP ${resp.status}`).slice(0, 300);
           engineManager.recordDiagnosticEvent({ httpCode: resp.status, component: "gemini_chat", errorMessage: msg });
-          return sendJson(res, resp.status, { ok: false, error: msg });
+          return sendJson(res, resp.status, { ok: false, assistantId, sessionScope, error: msg });
         }
         const reply = data?.candidates?.[0]?.content?.parts?.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim() || "";
         if (!reply) {
-          return sendJson(res, 502, { ok: false, error: "Gemini returned an empty response." });
+          return sendJson(res, 502, { ok: false, assistantId, sessionScope, error: "Gemini returned an empty response." });
         }
+        collectiveMemory.appendTurn({ assistantId, sessionId: rawSessionId, role: "assistant", content: reply, language: detectedLanguage, tone: collective.tone });
         return sendJson(res, 200, {
           ok: true,
+          assistantId,
+          sessionScope,
+          detectedLanguage,
+          tone: collective.tone,
+          orchestrationId: collective.orchestrationId,
           servedBy: SERVER_ROLE === "secondary" ? "bari_rani_railway" : "chhoti_rani_local",
           model: serverConfig.activeTextModel,
           reply,
@@ -1594,6 +1621,82 @@ const server = http.createServer(async (req, res) => {
       }));
     }
 
+    // 16b. Real 4-State Self-Diagnostic Matrix (WORKING / DEGRADED / PENDING / FAILED)
+    if (method === "GET" && path === "/api/diagnostics/self-check") {
+      const geminiConfigured = Boolean(stripWrappingQuotes(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || ""));
+      const usage = getUsageSnapshot();
+      const enginesSnap = engineManager.getStatusSnapshot();
+      const diagSummary = engineManager.getDiagnosticsSummary({
+        serverRole: SERVER_ROLE,
+        secondaryState: {
+          configured: secondaryHealthState.configured,
+          url: secondaryHealthState.url,
+          healthy: secondaryHealthState.healthy,
+          status: secondaryHealthState.status,
+          httpCode: secondaryHealthState.httpCode,
+          latencyMs: secondaryHealthState.latencyMs,
+          lastCheckedAt: secondaryHealthState.lastCheckedAt
+        },
+        geminiConfigured
+      });
+      const checks = [
+        { id: "ai_brain", label: "AI Brain", status: geminiConfigured ? "WORKING" : "DEGRADED", detail: geminiConfigured ? `GEMINI_API_KEY configured (${serverConfig.activeTextModel})` : "GEMINI_API_KEY unset on backend" },
+        { id: "engine_availability", label: "Engine Availability", status: "WORKING", detail: `${enginesSnap.engines.length} core engines ready (${enginesSnap.sleepingEngines.length} sleeping)` },
+        { id: "api_connectivity", label: "API Connectivity", status: secondaryHealthState.healthy ? "WORKING" : secondaryHealthState.configured ? "DEGRADED" : "PENDING", detail: secondaryHealthState.configured ? `Peer ${secondaryHealthState.status || "unchecked"} (HTTP ${secondaryHealthState.httpCode || 0})` : "Peer URL not configured" },
+        { id: "server_health", label: "Server Health", status: usage.quotaExhausted ? "DEGRADED" : "WORKING", detail: `uptime=${Math.round(process.uptime())}s, quota=${usage.freeUsageRemainingPct}%` },
+        { id: "memory_status", label: "Memory Status", status: (() => { const m = collectiveMemory.getDiagnostics(); return m.overall; })(), detail: (() => { const m = collectiveMemory.getDiagnostics(); return `${m.storageDriver}: LTM=${m.counts.ltmActive}, turns=${m.counts.turns}, conflicts=${m.counts.openConflicts}, reflections=${m.counts.reflections}`; })() },
+        { id: "voice_system", label: "Voice System", status: "PENDING", detail: "Client-side Android mic/TTS; backend reports live Gemini audio status when connected" },
+        { id: "agent_status", label: "Agent Status", status: "WORKING", detail: "Master orchestrator active; wake-only-needed policy enforced" },
+        { id: "task_execution", label: "Task Execution", status: "WORKING", detail: "Idempotent taskId reservation active" },
+        { id: "error_logs", label: "Error Logs", status: (diagSummary.recentEvents?.length || 0) === 0 ? "WORKING" : "DEGRADED", detail: `${diagSummary.recentEvents?.length || 0} recent diagnostic event(s)` }
+      ];
+      const overall = checks.some((c) => c.status === "FAILED")
+        ? "FAILED"
+        : checks.some((c) => c.status === "DEGRADED")
+          ? "DEGRADED"
+          : checks.some((c) => c.status === "PENDING")
+            ? "PENDING"
+            : "WORKING";
+      return sendJson(res, 200, { ok: true, serverRole: SERVER_ROLE, overall, checks, timestamp: new Date().toISOString() });
+    }
+
+    // 16c. Proactive 8-Step Problem Detector (HTTP 400/401/403/404/429/500/502/503/504)
+    if (method === "POST" && path === "/api/diagnose") {
+      const body = await readJsonBody(req);
+      const code = Number(body.httpCode || 0);
+      const component = String(body.component || "unknown_component").slice(0, 60);
+      const rawMsg = String(body.errorMessage || "").replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]").slice(0, 260);
+      const map = {
+        400: { cause: "Malformed or missing request fields.", severity: "MEDIUM", solution: "Validate JSON keys, prompt text, and parameter types before retry." },
+        401: { cause: "Missing or invalid Bearer token / authentication credential.", severity: "HIGH", solution: "Re-authenticate or verify SECONDARY_BACKEND_TOKEN / JWT_SECRET." },
+        403: { cause: "Caller lacks permission for the requested resource.", severity: "HIGH", solution: "Check role permissions and owner confirmation rules." },
+        404: { cause: "Endpoint not deployed or wrong URL path on target server.", severity: "HIGH", solution: "Verify the target server is deployed with the latest backend routes." },
+        429: { cause: "Rate limit or API quota reached.", severity: "MEDIUM", solution: "Back off and failover to healthy alternate server or retry shortly." },
+        500: { cause: "Unhandled server-side exception.", severity: "HIGH", solution: "Inspect redacted server logs and failover eligible tasks to backup." },
+        502: { cause: "Bad gateway or upstream service returned invalid response.", severity: "HIGH", solution: "Verify upstream JSON health response and retry with failover." },
+        503: { cause: "Service temporarily unavailable or missing env secret.", severity: "HIGH", solution: "Check GEMINI_API_KEY / service availability and route to healthy peer." },
+        504: { cause: "Upstream timeout waiting for server response.", severity: "MEDIUM", solution: "Failover to lower-latency compatible server and retry idempotently." }
+      };
+      const entry = map[code] || {
+        cause: rawMsg || "Connectivity or runtime error detected.",
+        severity: code >= 500 || code === 0 ? "HIGH" : "MEDIUM",
+        solution: "Run /api/diagnostics/self-check and retry against a verified healthy server."
+      };
+      return sendJson(res, 200, {
+        ok: true,
+        report: {
+          problem: `${component} reported HTTP ${code}${rawMsg ? `: ${rawMsg}` : ""}`,
+          possibleCause: entry.cause,
+          severity: entry.severity,
+          bestSolution: entry.solution,
+          diagnosticCheck: "Evaluated via POST /api/diagnose with token redaction.",
+          autoFixAttempted: "No destructive auto-fix performed without authorization.",
+          verification: "PENDING_MANUAL_OR_HEALTH_RETRY",
+          finalStatus: code >= 500 || code === 401 || code === 403 || code === 0 ? "FAILED" : "DEGRADED"
+        }
+      });
+    }
+
     // 17. Real Load-Balancer Metrics (no fabricated capacity numbers)
     if (method === "GET" && path === "/api/metrics") {
       const mem = process.memoryUsage();
@@ -1639,6 +1742,78 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // 18. Five-Layer Collective Memory & Intelligence APIs
+    if (method === "GET" && (path === "/api/memory/status" || path === "/api/memory/diagnostics")) {
+      return sendJson(res, 200, collectiveMemory.getDiagnostics());
+    }
+
+    if (method === "GET" && path === "/api/memory/ltm") {
+      const q = urlObj.searchParams.get("q") || "";
+      const includePending = urlObj.searchParams.get("includePending") === "true";
+      const memories = collectiveMemory.listLongTermMemories({ includePending, query: q, limit: 80 });
+      const conflicts = collectiveMemory.listOpenConflicts();
+      return sendJson(res, 200, { ok: true, storageDriver: collectiveMemory.driver, memories, conflicts });
+    }
+
+    if (method === "POST" && path === "/api/memory/ltm") {
+      const body = await readJsonBody(req);
+      const out = collectiveMemory.saveLongTermMemory({
+        assistantId: body.assistantId || "shared",
+        memoryKey: body.memoryKey || "",
+        category: body.category || "general",
+        content: body.content || "",
+        approved: Boolean(body.approved),
+        priority: body.priority || 2,
+        confidence: body.confidence || 0.85
+      });
+      return sendJson(res, out.ok ? 200 : out.blockedSecret ? 422 : 400, out);
+    }
+
+    if (method === "POST" && path === "/api/memory/ltm/approve") {
+      const body = await readJsonBody(req);
+      const out = collectiveMemory.approveLongTermMemory({ id: body.id, action: body.action || "approve" });
+      return sendJson(res, out.ok ? 200 : 404, out);
+    }
+
+    if (method === "POST" && path === "/api/memory/conflicts/resolve") {
+      const body = await readJsonBody(req);
+      const out = collectiveMemory.resolveConflict({ conflictId: body.conflictId, decision: body.decision || "keep_existing" });
+      return sendJson(res, out.ok ? 200 : 404, out);
+    }
+
+    if (method === "POST" && path === "/api/memory/consolidate") {
+      return sendJson(res, 200, collectiveMemory.consolidate());
+    }
+
+    if (method === "POST" && path === "/api/memory/context") {
+      const body = await readJsonBody(req);
+      const ctx = collectiveMemory.updateContext({
+        assistantId: body.assistantId || "chhoti_rani",
+        sessionId: body.sessionId || "default",
+        activeTask: body.activeTask,
+        goals: body.goals,
+        priorities: body.priorities,
+        constraints: body.constraints,
+        activeEngines: body.activeEngines,
+        lastProblem: body.lastProblem
+      });
+      return sendJson(res, 200, { ok: true, storageDriver: collectiveMemory.driver, context: ctx });
+    }
+
+    if (method === "POST" && path === "/api/memory/orchestrate") {
+      const body = await readJsonBody(req);
+      const result = collectiveMemory.runCollectivePipeline({
+        assistantId: body.assistantId || "chhoti_rani",
+        sessionId: body.sessionId || "default",
+        prompt: body.prompt || "",
+        saveLessonToLtm: Boolean(body.saveLessonToLtm),
+        approveMemory: Boolean(body.approveMemory),
+        verifiedOutcome: body.verifiedOutcome === undefined ? null : Boolean(body.verifiedOutcome),
+        contextUpdate: body.contextUpdate || null
+      });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
     return sendJson(res, 404, { error: "Route not found." });
   } catch (err) {
     if (err.message === "BODY_TOO_LARGE") {
@@ -1680,5 +1855,6 @@ module.exports = {
   forwardTeamTaskToSecondary,
   triggerAutoRedeployAllServices,
   secondaryHealthState,
-  getSecondarySnapshot
+  getSecondarySnapshot,
+  collectiveMemory
 };

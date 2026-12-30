@@ -374,9 +374,12 @@ interface DrivingExpenseDao {
         AutomationStepEntity::class,
         MonitorIncidentEntity::class,
         DrivingTripEntity::class,
-        DrivingExpenseEntity::class
+        DrivingExpenseEntity::class,
+        CollectiveMemoryEntity::class,
+        MemoryConflictEntity::class,
+        CollectiveOrchestrationLogEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class RaniDatabase : RoomDatabase() {
@@ -392,4 +395,5 @@ abstract class RaniDatabase : RoomDatabase() {
     abstract fun monitorIncidentDao(): MonitorIncidentDao
     abstract fun drivingTripDao(): DrivingTripDao
     abstract fun drivingExpenseDao(): DrivingExpenseDao
+    abstract fun collectiveMemoryDao(): CollectiveMemoryDao
 }

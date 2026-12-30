@@ -47,9 +47,13 @@ import com.example.engine.AgentManagerEngine
 import com.example.engine.AgentManagerState
 import com.example.engine.AgentOrchestrationEngine
 import com.example.engine.AgentOrchestrationState
+import com.example.engine.CollectiveMemoryDashboardState
+import com.example.engine.CollectiveMemoryEngine
 import com.example.engine.LearnedPreferenceEntry
+import com.example.engine.MasterMindController
 import com.example.engine.MasterMindLearningEngine
 import com.example.engine.MasterMindLearningState
+import com.example.engine.SelfDiagnosticSnapshot
 import com.example.engine.SystemIntelligenceAlert
 import com.example.engine.SystemIntelligenceBrain
 import com.example.engine.SystemIntelligenceState
@@ -241,8 +245,11 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val db = Room.databaseBuilder(appContext, RaniDatabase::class.java, "rani_ai_db")
+        .addMigrations(com.example.data.COLLECTIVE_MEMORY_MIGRATION_4_5)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
+    val collectiveMemoryEngine: CollectiveMemoryEngine = CollectiveMemoryEngine(db.collectiveMemoryDao())
+    val collectiveMemoryState: StateFlow<CollectiveMemoryDashboardState> = collectiveMemoryEngine.state
     private val preferences = RaniPreferences(appContext)
     private val repository = RaniRepository(db, preferences)
     private val taskRepository = RaniTaskRepository(appContext)
@@ -667,6 +674,9 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         }
     )
     val masterMindLearningState: StateFlow<MasterMindLearningState> = masterMindLearningEngine.state
+
+    private val _selfDiagnosticState = MutableStateFlow<SelfDiagnosticSnapshot?>(null)
+    val selfDiagnosticState: StateFlow<SelfDiagnosticSnapshot?> = _selfDiagnosticState.asStateFlow()
 
     val customerFinderEngine: CustomerFinderEngine = CustomerFinderEngine()
     val customerFinderState: StateFlow<CustomerFinderState> = customerFinderEngine.state
@@ -8799,7 +8809,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             activeTaskId = automationEngine.activeTaskId.value,
             nowMs = System.currentTimeMillis()
         ).size
-        return com.example.engine.MasterMindController.buildAuditSnapshot(
+        return MasterMindController.buildAuditSnapshot(
             threeServerState = threeServerState.value,
             stuckTasksCount = stuck,
             micGranted = mic,
@@ -8807,6 +8817,85 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             locationGranted = loc,
             notificationsGranted = notif
         )
+    }
+
+    fun runSelfDiagnostic() {
+        viewModelScope.launch {
+            val recoveredCount = try { automationEngine.resolveStuckPendingTasks() } catch (_: Exception) { 0 }
+            val mic = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val cam = ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            val stuckCount = AutonomousAutomationEngine.findStuckTasks(
+                tasks = automationEngine.tasksWithSteps.value.map { it.task },
+                activeTaskId = automationEngine.activeTaskId.value,
+                nowMs = System.currentTimeMillis()
+            ).size
+            val errors = _errorReports.value
+            val recentSummary = errors.firstOrNull()?.let { "${it.source}: ${it.detail.ifBlank { it.title }}" }.orEmpty()
+            val snapshot = MasterMindController.runSelfDiagnostic(
+                threeServerState = threeServerState.value,
+                systemIntelligenceState = systemIntelligenceState.value,
+                learningState = masterMindLearningState.value,
+                stuckTasksCount = stuckCount,
+                recoveredTasksCount = recoveredCount,
+                errorCount = errors.size,
+                recentErrorSummary = recentSummary,
+                micGranted = mic,
+                cameraGranted = cam,
+                notificationsGranted = notif
+            )
+            _selfDiagnosticState.value = snapshot
+            _actionBanner.value = snapshot.summary
+        }
+    }
+
+    fun runCollectiveMemoryCheck() {
+        viewModelScope.launch {
+            val remoteUrl = threeServerState.value.servers
+                .firstOrNull { it.role == ThreeServerRole.BIG_RANI_MAIN }
+                ?.url
+                .orEmpty()
+            val remoteStatus = if (remoteUrl.startsWith("https://")) {
+                when (val r = RaniFlyBackendClient.fetchCollectiveMemoryStatus(remoteUrl)) {
+                    is RaniFlyBackendClient.BackendApiResult.Success -> r.data
+                    is RaniFlyBackendClient.BackendApiResult.Failure -> "REMOTE_UNAVAILABLE (${r.message})"
+                }
+            } else {
+                "LOCAL_ONLY"
+            }
+            val result = collectiveMemoryEngine.runCollectivePipeline(
+                assistantId = "chhoti_rani",
+                sessionId = "diagnostics",
+                prompt = "Check collective memory system and report status honestly",
+                saveLessonToLtm = false,
+                approveMemory = false,
+                verifiedOutcome = true
+            )
+            val diag = collectiveMemoryEngine.refreshDiagnostics(remoteSyncStatus = remoteStatus)
+            _actionBanner.value = "5-Layer Memory ${diag.overall.label} • ${result.selectedEngine} • $remoteStatus"
+        }
+    }
+
+    fun consolidateCollectiveMemory() {
+        viewModelScope.launch {
+            val note = collectiveMemoryEngine.consolidate()
+            _actionBanner.value = note
+        }
+    }
+
+    fun resolveCollectiveConflict(conflictId: Long, acceptNew: Boolean) {
+        viewModelScope.launch {
+            val ok = collectiveMemoryEngine.resolveConflict(conflictId, acceptNew)
+            _actionBanner.value = if (ok) {
+                if (acceptNew) "Conflict resolved: accepted updated memory." else "Conflict resolved: kept existing memory."
+            } else {
+                "Conflict could not be resolved (already handled)."
+            }
+        }
     }
 
     fun openGmailCompose(recipientEmail: String, subject: String, body: String) {

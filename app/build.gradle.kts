@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.raniai.v7k2m9"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "1.16"
+    versionCode = 20
+    versionName = "1.19"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -50,6 +50,8 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      isMinifyEnabled = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

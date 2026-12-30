@@ -1042,6 +1042,53 @@ object RaniFlyBackendClient {
         }
     }
 
+    suspend fun fetchCollectiveMemoryStatus(
+        baseUrl: String,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanBase = validateHttpsBaseUrl(baseUrl)
+            ?: return@withContext BackendApiResult.Failure("Invalid HTTPS backend URL.")
+        val started = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$cleanBase/api/memory/status")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+                readTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { readBounded(it, 4096) }.orEmpty()
+            val trimmed = body.trim()
+            if (code in 200..299 && trimmed.startsWith("{")) {
+                val json = JSONObject(trimmed)
+                if (json.has("storageDriver") && json.has("overall")) {
+                    val driver = json.optString("storageDriver", "unknown")
+                    val overall = json.optString("overall", "UNKNOWN")
+                    return@withContext BackendApiResult.Success("REMOTE_${overall}_($driver)", code, latency)
+                }
+            }
+            BackendApiResult.Failure(
+                message = if (code == 200) "NON_JSON_OR_OLD_DEPLOY" else "HTTP $code",
+                httpCode = code,
+                latencyMs = latency
+            )
+        } catch (e: Exception) {
+            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            BackendApiResult.Failure(
+                message = e.localizedMessage?.take(120) ?: "Unreachable",
+                httpCode = 0,
+                latencyMs = latency,
+                isNetworkOrTimeout = true
+            )
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
     private fun readBounded(stream: InputStream, maxChars: Int): String {
         val sb = StringBuilder()
         BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->

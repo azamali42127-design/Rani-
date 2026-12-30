@@ -54,8 +54,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.engine.CollectiveMemoryDashboardState
+import com.example.engine.DiagnosticHealthState
 import com.example.engine.ManagedServerStatus
 import com.example.engine.MasterMindLearningState
+import com.example.engine.SelfDiagnosticSnapshot
 import com.example.engine.SystemIntelligenceState
 import com.example.engine.ThreeServerHealth
 import com.example.engine.ThreeServerRole
@@ -83,6 +86,12 @@ fun SystemIntelligenceDashboardCard(
     onClearLearnedEntries: () -> Unit = {},
     onAddLearningPreference: (String) -> Unit = {},
     onBuildReasoningPlan: (String) -> Unit = {},
+    selfDiagnosticState: SelfDiagnosticSnapshot? = null,
+    onRunSelfDiagnostic: () -> Unit = {},
+    collectiveMemoryState: CollectiveMemoryDashboardState = CollectiveMemoryDashboardState(),
+    onRunCollectiveMemoryCheck: () -> Unit = {},
+    onConsolidateCollectiveMemory: () -> Unit = {},
+    onResolveCollectiveConflict: (Long, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -243,6 +252,161 @@ fun SystemIntelligenceDashboardCard(
                         StatusChipLine("Voiceprint Biometrics", state.voiceBiometricModelStatus, SaffronGold)
                         StatusChipLine("WebRTC Call Failover", threeServerState.webrtcStatus, SaffronGold)
                     }
+
+                    // 9-Area 4-State Self-Diagnostic Matrix
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Self-Diagnostic (9 Areas)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ElectricCyan,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = onRunSelfDiagnostic,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NeonViolet,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("self_diagnostic_run_btn")
+                        ) {
+                            Text("Self-Diagnostic", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    selfDiagnosticState?.let { diag ->
+                        val overallCol = when (diag.overall) {
+                            DiagnosticHealthState.WORKING -> EmeraldSuccess
+                            DiagnosticHealthState.DEGRADED -> SaffronGold
+                            DiagnosticHealthState.PENDING -> ElectricCyan
+                            DiagnosticHealthState.FAILED -> LotusCoral
+                        }
+                        Text(
+                            text = diag.summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = overallCol,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("self_diagnostic_summary")
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.testTag("self_diagnostic_rows")
+                        ) {
+                            diag.rows.forEach { row ->
+                                val rowCol = when (row.status) {
+                                    DiagnosticHealthState.WORKING -> EmeraldSuccess
+                                    DiagnosticHealthState.DEGRADED -> SaffronGold
+                                    DiagnosticHealthState.PENDING -> ElectricCyan
+                                    DiagnosticHealthState.FAILED -> LotusCoral
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xFF17143A), RoundedCornerShape(10.dp))
+                                        .border(1.dp, rowCol.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = row.area,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = row.status.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = rowCol,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = row.detail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (diag.problemReports.isNotEmpty()) {
+                            Text(
+                                text = "Detected Problem Reports (${diag.problemReports.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LotusCoral,
+                                fontWeight = FontWeight.Bold
+                            )
+                            diag.problemReports.take(4).forEach { report ->
+                                val repCol = when (report.finalStatus) {
+                                    DiagnosticHealthState.WORKING -> EmeraldSuccess
+                                    DiagnosticHealthState.DEGRADED -> SaffronGold
+                                    DiagnosticHealthState.PENDING -> ElectricCyan
+                                    DiagnosticHealthState.FAILED -> LotusCoral
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFF1B1230),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, repCol.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${report.severity} • ${report.finalStatus.label}: ${report.problem}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = repCol,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Cause: ${report.possibleCause}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Solution: ${report.bestSolution}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ElectricCyan,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Verify: ${report.verification}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Five-Layer Collective Memory Section
+                    CollectiveMemorySection(
+                        state = collectiveMemoryState,
+                        onRunCheck = onRunCollectiveMemoryCheck,
+                        onConsolidate = onConsolidateCollectiveMemory,
+                        onResolveConflict = onResolveCollectiveConflict
+                    )
 
                     // Three-Server Architecture Section
                     Row(
