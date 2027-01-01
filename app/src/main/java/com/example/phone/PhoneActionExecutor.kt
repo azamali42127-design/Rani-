@@ -30,6 +30,30 @@ import java.util.Locale
 
 private const val TAG = "PhoneActionExecutor"
 
+enum class DialerActionStatus {
+    PLACED_DIRECT_CALL,
+    DIALER_OPENED,
+    CONTACT_PERMISSION_MISSING,
+    NO_PHONE_APP,
+    FAILED
+}
+
+enum class WhatsAppDispatchStatus {
+    DRAFT_OPENED_AWAITING_USER_SEND,
+    API_SENT_VERIFIED,
+    NOT_INSTALLED,
+    CONFIRMATION_REQUIRED,
+    FAILED
+}
+
+data class WhatsAppActionReport(
+    val status: WhatsAppDispatchStatus,
+    val packageDetected: String?,
+    val resolvedPhone: String?,
+    val userFacingMessage: String,
+    val actuallySentVerified: Boolean
+)
+
 data class PhoneExecutionResult(
     val success: Boolean,
     val statusHindi: String
@@ -37,45 +61,125 @@ data class PhoneExecutionResult(
 
 object PhoneActionExecutor {
 
-    fun makePhoneCall(context: Context, target: String): PhoneExecutionResult {
-        val cleaned = target.trim()
-        if (cleaned.isBlank()) {
-            val dialIntent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(dialIntent)
-            return PhoneExecutionResult(true, "डायलर खोल दिया गया है।")
-        }
+    const val WHATSAPP_PACKAGE = "com.whatsapp"
+    const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+    const val WHATSAPP_WEB_URL = "https://web.whatsapp.com"
 
-        val resolvedNumber = if (cleaned.any { it.isDigit() } && cleaned.count { it.isLetter() } == 0) {
-            cleaned
-        } else {
-            lookupContactPhone(context, cleaned) ?: cleaned
-        }
+    fun hasReadContactsPermission(context: Context): Boolean = try {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+    } catch (_: Exception) {
+        false
+    }
 
-        val hasCallPermission = ContextCompat.checkSelfPermission(
+    fun hasCallPhonePermission(context: Context): Boolean = try {
+        ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
+    } catch (_: Exception) {
+        false
+    }
 
-        val isDigits = resolvedNumber.any { it.isDigit() }
+    fun detectWhatsAppAvailability(context: Context): Pair<Boolean, String?> {
+        val pm = context.packageManager
+        for (pkg in listOf(WHATSAPP_PACKAGE, WHATSAPP_BUSINESS_PACKAGE)) {
+            val installed = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, 0)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (installed) return true to pkg
+        }
+        return false to null
+    }
+
+    fun executePhoneCallDetailed(
+        context: Context,
+        target: String,
+        userConfirmedDirectCall: Boolean = true
+    ): Pair<DialerActionStatus, PhoneExecutionResult> {
+        val cleaned = target.trim()
+        if (cleaned.isBlank()) {
+            return try {
+                val dialIntent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (dialIntent.resolveActivity(context.packageManager) == null) {
+                    DialerActionStatus.NO_PHONE_APP to PhoneExecutionResult(false, "No dialer app available on this device.")
+                } else {
+                    context.startActivity(dialIntent)
+                    DialerActionStatus.DIALER_OPENED to PhoneExecutionResult(true, "Dialer opened.")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to open dialer", e)
+                DialerActionStatus.FAILED to PhoneExecutionResult(false, "Could not open dialer: ${e.localizedMessage ?: "error"}")
+            }
+        }
+
+        val isRawNumber = cleaned.any { it.isDigit() } && cleaned.count { it.isLetter() } == 0
+        if (!isRawNumber && !hasReadContactsPermission(context)) {
+            val fallbackDial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (fallbackDial.resolveActivity(context.packageManager) != null) {
+                try { context.startActivity(fallbackDial) } catch (_: Exception) {}
+            }
+            return DialerActionStatus.CONTACT_PERMISSION_MISSING to PhoneExecutionResult(
+                false,
+                "READ_CONTACTS permission required to look up '$cleaned'. Opened dialer instead."
+            )
+        }
+
+        val resolvedNumber = if (isRawNumber) {
+            cleaned.filter { it.isDigit() || it == '+' }
+        } else {
+            lookupContactPhone(context, cleaned)?.filter { it.isDigit() || it == '+' } ?: ""
+        }
+
+        val hasCallPerm = hasCallPhonePermission(context)
+        val hasDigits = resolvedNumber.any { it.isDigit() }
+
         return try {
-            if (isDigits && hasCallPermission) {
-                val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$resolvedNumber")).apply {
+            if (hasDigits && hasCallPerm && userConfirmedDirectCall) {
+                val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(resolvedNumber)}")).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(callIntent)
-                PhoneExecutionResult(true, "$cleaned को कॉल लगाई जा रही है।")
+                if (callIntent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(callIntent)
+                    DialerActionStatus.PLACED_DIRECT_CALL to PhoneExecutionResult(true, "Calling $cleaned ($resolvedNumber).")
+                } else {
+                    DialerActionStatus.NO_PHONE_APP to PhoneExecutionResult(false, "No phone app available to place call.")
+                }
             } else {
-                val dialUri = if (isDigits) Uri.parse("tel:$resolvedNumber") else Uri.parse("tel:")
+                val dialUri = if (hasDigits) Uri.parse("tel:${Uri.encode(resolvedNumber)}") else Uri.parse("tel:")
                 val dialIntent = Intent(Intent.ACTION_DIAL, dialUri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(dialIntent)
-                PhoneExecutionResult(true, "$cleaned के लिए डायलर खोला गया है।")
+                if (dialIntent.resolveActivity(context.packageManager) == null) {
+                    DialerActionStatus.NO_PHONE_APP to PhoneExecutionResult(false, "No dialer app available on this device.")
+                } else {
+                    context.startActivity(dialIntent)
+                    val note = when {
+                        !hasDigits -> "Contact '$cleaned' not found; opened empty dialer."
+                        !hasCallPerm -> "Opened dialer for $cleaned (grant CALL_PHONE for direct calling)."
+                        else -> "Opened dialer for $cleaned (tap Call to confirm)."
+                    }
+                    DialerActionStatus.DIALER_OPENED to PhoneExecutionResult(true, note)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initiate call", e)
-            PhoneExecutionResult(false, "कॉल शुरू नहीं हो सकी: ${e.localizedMessage ?: "त्रुटि"}")
+            DialerActionStatus.FAILED to PhoneExecutionResult(false, "Call failed: ${e.localizedMessage ?: "error"}")
         }
+    }
+
+    fun makePhoneCall(context: Context, target: String): PhoneExecutionResult {
+        return executePhoneCallDetailed(context, target, userConfirmedDirectCall = true).second
     }
 
     fun navigateGoogleMaps(context: Context, destination: String): PhoneExecutionResult {
@@ -117,16 +221,52 @@ object PhoneActionExecutor {
         }
     }
 
-    fun sendWhatsAppMessage(
+    /**
+     * Prepares a WhatsApp conversation with the full drafted message.
+     * IMPORTANT: Opening WhatsApp or wa.me NEVER proves the message was actually sent,
+     * so actuallySentVerified is ALWAYS false here (only Cloud API confirmation sets true).
+     */
+    fun prepareWhatsAppDraftVerified(
         context: Context,
         recipientOrPhone: String,
-        message: String
-    ): PhoneExecutionResult {
-        val body = message.trim().ifBlank { "नमस्ते!" }
+        message: String,
+        userConfirmedOpen: Boolean = true
+    ): WhatsAppActionReport {
+        val (installed, pkg) = detectWhatsAppAvailability(context)
+        if (!userConfirmedOpen) {
+            return WhatsAppActionReport(
+                status = WhatsAppDispatchStatus.CONFIRMATION_REQUIRED,
+                packageDetected = pkg,
+                resolvedPhone = null,
+                userFacingMessage = "Draft prepared for '$recipientOrPhone'. Confirm before opening WhatsApp.",
+                actuallySentVerified = false
+            )
+        }
+        if (!installed || pkg == null) {
+            return WhatsAppActionReport(
+                status = WhatsAppDispatchStatus.NOT_INSTALLED,
+                packageDetected = null,
+                resolvedPhone = null,
+                userFacingMessage = "WhatsApp is not installed on this device. Use WhatsApp Web or install WhatsApp.",
+                actuallySentVerified = false
+            )
+        }
+
+        val body = message.trim()
+        if (body.isEmpty()) {
+            return WhatsAppActionReport(
+                status = WhatsAppDispatchStatus.FAILED,
+                packageDetected = pkg,
+                resolvedPhone = null,
+                userFacingMessage = "Message text is empty; nothing prepared.",
+                actuallySentVerified = false
+            )
+        }
+
         val encodedMsg = URLEncoder.encode(body, StandardCharsets.UTF_8.name())
         val phoneCandidate = if (recipientOrPhone.any { it.isDigit() } && recipientOrPhone.count { it.isLetter() } == 0) {
             recipientOrPhone.filter { it.isDigit() || it == '+' }
-        } else if (recipientOrPhone.isNotBlank()) {
+        } else if (recipientOrPhone.isNotBlank() && hasReadContactsPermission(context)) {
             lookupContactPhone(context, recipientOrPhone)?.filter { it.isDigit() || it == '+' }
         } else {
             null
@@ -139,35 +279,131 @@ object PhoneActionExecutor {
                     Intent.ACTION_VIEW,
                     Uri.parse("https://wa.me/$cleanDigits?text=$encodedMsg")
                 ).apply {
+                    setPackage(pkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(waIntent)
-                PhoneExecutionResult(true, "$recipientOrPhone को WhatsApp मैसेज भेजने के लिए तैयार है।")
+                if (waIntent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(waIntent)
+                } else {
+                    val genericWa = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://wa.me/$cleanDigits?text=$encodedMsg")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(genericWa)
+                }
+                WhatsAppActionReport(
+                    status = WhatsAppDispatchStatus.DRAFT_OPENED_AWAITING_USER_SEND,
+                    packageDetected = pkg,
+                    resolvedPhone = phoneCandidate,
+                    userFacingMessage = "Draft opened in WhatsApp for $recipientOrPhone ($phoneCandidate). Not sent yet — tap Send in WhatsApp to deliver.",
+                    actuallySentVerified = false
+                )
             } else {
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, body)
-                    setPackage("com.whatsapp")
+                    setPackage(pkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 if (shareIntent.resolveActivity(context.packageManager) != null) {
                     context.startActivity(shareIntent)
-                    PhoneExecutionResult(true, "WhatsApp खोला गया है, कृपया संपर्क चुनें।")
+                    val reason = if (recipientOrPhone.isNotBlank() && !hasReadContactsPermission(context)) {
+                        "Draft opened in WhatsApp (grant READ_CONTACTS to auto-find '$recipientOrPhone'). Not sent yet."
+                    } else {
+                        "Draft opened in WhatsApp — pick recipient and tap Send. Not sent yet."
+                    }
+                    WhatsAppActionReport(
+                        status = WhatsAppDispatchStatus.DRAFT_OPENED_AWAITING_USER_SEND,
+                        packageDetected = pkg,
+                        resolvedPhone = null,
+                        userFacingMessage = reason,
+                        actuallySentVerified = false
+                    )
                 } else {
-                    val chooser = Intent.createChooser(
-                        Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, body)
-                        },
-                        "मैसेज भेजें"
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(chooser)
-                    PhoneExecutionResult(true, "शेयर शीट खोली गई है।")
+                    WhatsAppActionReport(
+                        status = WhatsAppDispatchStatus.FAILED,
+                        packageDetected = pkg,
+                        resolvedPhone = null,
+                        userFacingMessage = "WhatsApp could not handle the draft intent.",
+                        actuallySentVerified = false
+                    )
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "WhatsApp send failed", e)
-            PhoneExecutionResult(false, "WhatsApp नहीं खुल सका।")
+            Log.e(TAG, "WhatsApp draft launch failed", e)
+            WhatsAppActionReport(
+                status = WhatsAppDispatchStatus.FAILED,
+                packageDetected = pkg,
+                resolvedPhone = phoneCandidate,
+                userFacingMessage = "Could not open WhatsApp: ${e.localizedMessage ?: "error"}",
+                actuallySentVerified = false
+            )
+        }
+    }
+
+    fun sendWhatsAppMessage(
+        context: Context,
+        recipientOrPhone: String,
+        message: String
+    ): PhoneExecutionResult {
+        val report = prepareWhatsAppDraftVerified(context, recipientOrPhone, message, userConfirmedOpen = true)
+        return PhoneExecutionResult(
+            success = report.status == WhatsAppDispatchStatus.DRAFT_OPENED_AWAITING_USER_SEND ||
+                report.status == WhatsAppDispatchStatus.API_SENT_VERIFIED,
+            statusHindi = report.userFacingMessage
+        )
+    }
+
+    /**
+     * Opens WhatsApp Web in the real external browser so existing session/cookies stay secure
+     * and QR authentication works natively. Never pretends a message was sent.
+     */
+    fun openWhatsAppWebInBrowser(context: Context): PhoneExecutionResult {
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(WHATSAPP_WEB_URL)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(context.packageManager) == null) {
+                PhoneExecutionResult(false, "No external browser found to open WhatsApp Web.")
+            } else {
+                context.startActivity(intent)
+                PhoneExecutionResult(true, "Opened WhatsApp Web in browser. Sign in via QR if needed — no message was sent.")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "WhatsApp Web launch failed", e)
+            PhoneExecutionResult(false, "Could not open WhatsApp Web: ${e.localizedMessage ?: "error"}")
+        }
+    }
+
+    /**
+     * Safely opens a public http(s) URL in the real external browser. Blocks unsafe schemes.
+     */
+    fun openSupportedWebUrl(context: Context, rawUrl: String): PhoneExecutionResult {
+        val clean = rawUrl.trim()
+        val uri = try {
+            Uri.parse(clean)
+        } catch (_: Exception) {
+            return PhoneExecutionResult(false, "Invalid URL format.")
+        }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "https" && scheme != "http") {
+            return PhoneExecutionResult(false, "Blocked unsafe URL scheme. Only https:// or http:// allowed.")
+        }
+        if (uri.host.isNullOrBlank()) {
+            return PhoneExecutionResult(false, "URL is missing a host.")
+        }
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(context.packageManager) == null) {
+                PhoneExecutionResult(false, "No browser app available to open URL.")
+            } else {
+                context.startActivity(intent)
+                PhoneExecutionResult(true, "Opened ${uri.host} in browser (view only — no automation ran).")
+            }
+        } catch (e: Exception) {
+            PhoneExecutionResult(false, "Could not open browser: ${e.localizedMessage ?: "error"}")
         }
     }
 
@@ -202,12 +438,12 @@ object PhoneActionExecutor {
             val gmailIntent = Intent(baseIntent).apply { setPackage("com.google.android.gm") }
             if (gmailIntent.resolveActivity(context.packageManager) != null) {
                 context.startActivity(gmailIntent)
-                PhoneExecutionResult(true, "Opened Gmail compose${if (safeRecipient.isNotEmpty()) " for $safeRecipient" else ""}.")
+                PhoneExecutionResult(true, "Gmail draft opened${if (safeRecipient.isNotEmpty()) " for $safeRecipient" else ""} (not sent yet — tap Send in Gmail).")
             } else {
                 val chooser = Intent.createChooser(baseIntent, "Send Email")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(chooser)
-                PhoneExecutionResult(true, "Gmail not found; opened email app chooser.")
+                PhoneExecutionResult(true, "Gmail not found; opened email draft chooser (not sent yet).")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Gmail compose failed", e)

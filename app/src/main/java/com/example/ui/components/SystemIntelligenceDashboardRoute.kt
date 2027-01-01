@@ -22,8 +22,16 @@ fun SystemIntelligenceDashboardRoute(viewModel: RaniViewModel) {
     val extendedRegistryState by viewModel.extendedRegistryState.collectAsStateWithLifecycle()
     val websiteWatcherState by viewModel.websiteWatcherState.collectAsStateWithLifecycle()
     val dailyReportState by viewModel.dailyReportState.collectAsStateWithLifecycle()
+    val railwayIntegrationState by viewModel.railwayIntegrationState.collectAsStateWithLifecycle()
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        RailwayIntegrationPanel(
+            state = railwayIntegrationState,
+            onRunDiagnostics = { viewModel.runRailway14EngineDiagnostics() },
+            onSyncMemory = { viewModel.syncRailwaySharedMemory() },
+            onOpenWhatsAppWeb = { viewModel.openWhatsAppWebSafely() }
+        )
+
         ExtendedEnginesPanel(
             registryState = extendedRegistryState,
             watcherState = websiteWatcherState,

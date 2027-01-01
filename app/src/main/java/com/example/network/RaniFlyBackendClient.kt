@@ -46,8 +46,44 @@ object RaniFlyBackendClient {
     private const val PATH_DESIGN_RUN = "/api/design/run"
     private const val PATH_MONITOR_TEST = "/api/monitor/test"
     private const val PATH_ACTIONS_APPROVE = "/api/actions/approve"
+    private const val PATH_STATUS = "/api/status"
+    private const val PATH_AUTH_ME = "/api/auth/me"
+    private const val PATH_MEMORY_LTM = "/api/memory/ltm"
+    private const val PATH_GMAIL_STATUS = "/api/gmail/status"
+    private const val PATH_GMAIL_INBOX = "/api/gmail/messages"
+    private const val PATH_GMAIL_SEND = "/api/gmail/send"
+    private const val PATH_WHATSAPP_STATUS = "/api/whatsapp/status"
+    private const val PATH_WHATSAPP_SEND = "/api/whatsapp/send"
+    // Real discovered live Railway production routes (badi-rani-backend v2.0.9)
+    private const val PATH_CONFIG_PUBLIC = "/api/config/public"
+    private const val PATH_AUTH_LOGIN = "/api/auth/login"
+    private const val PATH_AUTH_GUEST = "/api/auth/guest"
+    private const val PATH_MASTERMIND_STATUS = "/api/mastermind/status"
+    private const val PATH_MASTERMIND_REGISTRY = "/api/mastermind/registry"
+    private const val PATH_MASTERMIND_COLLECTIVE_STATUS = "/api/mastermind/collective/status"
+    private const val PATH_MASTERMIND_EXECUTE = "/api/mastermind/execute"
+    private const val PATH_COMMAND_CENTRE_STATUS = "/api/command-centre/status"
+    private const val PATH_MEMORY_ROOT = "/api/memory"
+    private const val PATH_MEMORY_SYNC = "/api/memory/sync"
+    private const val PATH_INTEGRATIONS = "/api/integrations"
+    private const val PATH_TOOL_SETTINGS = "/api/tool-settings"
+    private const val PATH_WHATSAPP_LOGS = "/api/whatsapp/logs"
+    private const val PATH_WHATSAPP_PREPARE = "/api/whatsapp/prepare"
+    private const val PATH_BROWSER_AGENTS_STATUS = "/api/browser-agents/status"
+    private const val PATH_DAILY_REPORT_TODAY = "/api/daily-report/today"
 
     const val DEFAULT_FAILOVER_TIMEOUT_MS = 4_800
+
+    /**
+     * Prevents accidental exposure of bearer/OAuth/JWT tokens inside UI errors or log messages.
+     */
+    fun redactSensitiveTokens(text: String): String {
+        return text
+            .replace(Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]{8,}"), "$1[REDACTED]")
+            .replace(Regex("(?i)(access_token|refresh_token|id_token|jwt|token)=([^&\\s]{6,})"), "$1=[REDACTED]")
+            .replace(Regex("\\beyJ[A-Za-z0-9_\\-]{10,}\\.[A-Za-z0-9_\\-]{10,}\\.[A-Za-z0-9_\\-]{6,}\\b"), "[REDACTED_JWT]")
+            .replace(Regex("\\bya29\\.[A-Za-z0-9._\\-]{10,}\\b"), "[REDACTED_OAUTH]")
+    }
 
     sealed interface BackendApiResult<out T> {
         data class Success<T>(
@@ -529,7 +565,8 @@ object RaniFlyBackendClient {
         engine: String,
         prompt: String,
         actionType: String = "",
-        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
+        bearerToken: String? = null
     ): BackendApiResult<BackendEngineRunResponse> {
         val candidates = buildFailoverOrder(primaryBaseUrl, secondaryBaseUrl, preferSecondary)
         if (candidates.isEmpty()) {
@@ -547,7 +584,7 @@ object RaniFlyBackendClient {
             } else {
                 PATH_ENGINES_RUN
             }
-            when (val resp = executeJsonRequest("POST", base, path, payload, null, timeoutMs)) {
+            when (val resp = executeJsonRequest("POST", base, path, payload, bearerToken, timeoutMs)) {
                 is BackendApiResult.Success -> {
                     val json = resp.data
                     val apprObj = json.optJSONObject("approval")
@@ -1003,7 +1040,7 @@ object RaniFlyBackendClient {
                     "Backend returned HTTP $code"
                 )
                 BackendApiResult.Failure(
-                    message = errMsg,
+                    message = redactSensitiveTokens(errMsg),
                     httpCode = code,
                     latencyMs = latency,
                     isNetworkOrTimeout = false
@@ -1044,7 +1081,8 @@ object RaniFlyBackendClient {
 
     suspend fun fetchCollectiveMemoryStatus(
         baseUrl: String,
-        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
+        bearerToken: String? = null
     ): BackendApiResult<String> = withContext(Dispatchers.IO) {
         val cleanBase = validateHttpsBaseUrl(baseUrl)
             ?: return@withContext BackendApiResult.Failure("Invalid HTTPS backend URL.")
@@ -1057,6 +1095,10 @@ object RaniFlyBackendClient {
                 connectTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
                 readTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-Rani-Client", "chhoti-rani-android")
+                if (!bearerToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+                }
             }
             val code = conn.responseCode
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
@@ -1252,6 +1294,7 @@ object RaniFlyBackendClient {
         path: String,
         timeoutMs: Int,
         maxChars: Int,
+        bearerToken: String? = null,
         parser: (String) -> T?
     ): BackendApiResult<T> = withContext(Dispatchers.IO) {
         val cleanBase = validateHttpsBaseUrl(baseUrl)
@@ -1266,6 +1309,9 @@ object RaniFlyBackendClient {
                 readTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("X-Rani-Client", "chhoti-rani-android")
+                if (!bearerToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
+                }
             }
             val code = conn.responseCode
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
@@ -1282,15 +1328,21 @@ object RaniFlyBackendClient {
                     latencyMs = latency
                 )
             }
+            val errDetail = try {
+                if (body.trim().startsWith("{")) {
+                    val j = JSONObject(body)
+                    redactSensitiveTokens(j.optString("error").ifBlank { j.optString("message") })
+                } else ""
+            } catch (_: Exception) { "" }
             BackendApiResult.Failure(
-                message = "HTTP $code",
+                message = errDetail.ifBlank { "HTTP $code" },
                 httpCode = code,
                 latencyMs = latency
             )
         } catch (e: Exception) {
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
             BackendApiResult.Failure(
-                message = e.localizedMessage?.take(120) ?: "Unreachable",
+                message = redactSensitiveTokens(e.localizedMessage?.take(120) ?: "Unreachable"),
                 httpCode = 0,
                 latencyMs = latency,
                 isNetworkOrTimeout = true
@@ -1300,38 +1352,333 @@ object RaniFlyBackendClient {
         }
     }
 
+    suspend fun checkStatusAlias(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<BackendHealthResponse> = when (
+        val resp = executeJsonRequest("GET", baseUrl, PATH_STATUS, null, null, timeoutMs)
+    ) {
+        is BackendApiResult.Failure -> resp
+        is BackendApiResult.Success -> BackendApiResult.Success(
+            parseHealthJson(resp.data, resp.httpCode, resp.latencyMs),
+            resp.httpCode,
+            resp.latencyMs
+        )
+    }
+
+    suspend fun checkAuthMe(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest(
+        method = "GET",
+        rawBaseUrl = baseUrl,
+        path = PATH_AUTH_ME,
+        body = null,
+        bearerToken = bearerToken,
+        timeoutMs = timeoutMs
+    )
+
+    suspend fun fetchRemoteMemoryLtm(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest(
+        method = "GET",
+        rawBaseUrl = baseUrl,
+        path = PATH_MEMORY_LTM,
+        body = null,
+        bearerToken = bearerToken,
+        timeoutMs = timeoutMs
+    )
+
+    suspend fun checkGmailOAuthStatus(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest(
+        method = "GET",
+        rawBaseUrl = baseUrl,
+        path = PATH_GMAIL_STATUS,
+        body = null,
+        bearerToken = bearerToken,
+        timeoutMs = timeoutMs
+    )
+
+    suspend fun listGmailInbox(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        query: String = "",
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> {
+        val safePath = if (query.isBlank()) PATH_GMAIL_INBOX
+        else "$PATH_GMAIL_INBOX?q=${java.net.URLEncoder.encode(query.take(120), "UTF-8")}"
+        return executeJsonRequest("GET", baseUrl, safePath, null, bearerToken, timeoutMs)
+    }
+
+    suspend fun sendGmailAuthorized(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        toEmail: String,
+        subject: String,
+        bodyText: String,
+        userConfirmed: Boolean,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> {
+        if (!userConfirmed) {
+            return BackendApiResult.Failure("User authorization required before sending Gmail.")
+        }
+        if (toEmail.isBlank() || !toEmail.contains("@")) {
+            return BackendApiResult.Failure("Invalid recipient email address.")
+        }
+        val payload = JSONObject().apply {
+            put("to", toEmail.trim())
+            put("subject", subject.trim())
+            put("body", bodyText.trim())
+            put("userConfirmed", true)
+        }
+        return executeJsonRequest("POST", baseUrl, PATH_GMAIL_SEND, payload, bearerToken, timeoutMs)
+    }
+
+    suspend fun checkWhatsAppCloudStatus(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest(
+        method = "GET",
+        rawBaseUrl = baseUrl,
+        path = PATH_WHATSAPP_STATUS,
+        body = null,
+        bearerToken = bearerToken,
+        timeoutMs = timeoutMs
+    )
+
+    suspend fun sendWhatsAppViaCloudApi(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        toPhone: String,
+        message: String,
+        userConfirmed: Boolean,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> {
+        if (!userConfirmed) {
+            return BackendApiResult.Failure("User authorization required before sending WhatsApp via Cloud API.")
+        }
+        val cleanPhone = toPhone.filter { it.isDigit() || it == '+' }
+        if (cleanPhone.length < 7) {
+            return BackendApiResult.Failure("Valid international phone number required for WhatsApp Cloud API.")
+        }
+        val payload = JSONObject().apply {
+            put("to", cleanPhone)
+            put("message", message.trim())
+            put("userConfirmed", true)
+        }
+        return executeJsonRequest("POST", baseUrl, PATH_WHATSAPP_SEND, payload, bearerToken, timeoutMs)
+    }
+
     suspend fun fetchRemoteMemorySnapshot(
         baseUrl: String,
-        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
+        bearerToken: String? = null
     ): BackendApiResult<RemoteMemorySnapshot> = getJsonEndpoint(
         baseUrl = baseUrl,
         path = "/api/memory/status",
         timeoutMs = timeoutMs,
         maxChars = 8192,
+        bearerToken = bearerToken,
         parser = ::parseRemoteMemorySnapshotJson
     )
 
     suspend fun fetchRemoteEnginesSnapshot(
         baseUrl: String,
-        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
+        bearerToken: String? = null
     ): BackendApiResult<RemoteEnginesSnapshot> = getJsonEndpoint(
         baseUrl = baseUrl,
         path = PATH_ENGINES_STATUS,
         timeoutMs = timeoutMs,
         maxChars = 24576,
+        bearerToken = bearerToken,
         parser = ::parseRemoteEnginesSnapshotJson
     )
 
     suspend fun fetchRemoteTeamTalkSnapshot(
         baseUrl: String,
-        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
+        bearerToken: String? = null
     ): BackendApiResult<RemoteTeamTalkSnapshot> = getJsonEndpoint(
         baseUrl = baseUrl,
         path = "/api/team-talk",
         timeoutMs = timeoutMs,
         maxChars = 16384,
+        bearerToken = bearerToken,
         parser = ::parseRemoteTeamTalkSnapshotJson
     )
+
+    suspend fun fetchPublicConfig(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest(
+        method = "GET",
+        rawBaseUrl = baseUrl,
+        path = PATH_CONFIG_PUBLIC,
+        body = null,
+        bearerToken = null,
+        timeoutMs = timeoutMs
+    )
+
+    suspend fun loginWithEmailPassword(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        email: String,
+        password: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendAuthTokenResponse> {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || password.isBlank()) {
+            return BackendApiResult.Failure("Email and password are required.")
+        }
+        val payload = JSONObject().apply {
+            put("email", cleanEmail)
+            put("password", password)
+        }
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_AUTH_LOGIN, payload, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val parsed = parseAuthTokenResponse(resp.data, cleanEmail, "railway_email_password")
+                if (parsed == null) {
+                    BackendApiResult.Failure("Backend responded without a session token.", resp.httpCode, resp.latencyMs)
+                } else {
+                    BackendApiResult.Success(parsed, resp.httpCode, resp.latencyMs)
+                }
+            }
+        }
+    }
+
+    suspend fun startGuestSession(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        name: String = "Chhoti Rani",
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<BackendAuthTokenResponse> {
+        val payload = JSONObject().put("name", name.trim().ifBlank { "Friend" })
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_AUTH_GUEST, payload, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val parsed = parseAuthTokenResponse(resp.data, "guest", "railway_guest")
+                if (parsed == null) {
+                    BackendApiResult.Failure("Guest auth returned no token.", resp.httpCode, resp.latencyMs)
+                } else {
+                    BackendApiResult.Success(parsed, resp.httpCode, resp.latencyMs)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchMasterMindStatus(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_MASTERMIND_STATUS, null, bearerToken, timeoutMs)
+
+    suspend fun fetchMasterMindRegistry(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_MASTERMIND_REGISTRY, null, bearerToken, timeoutMs)
+
+    suspend fun fetchMasterMindCollectiveStatus(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_MASTERMIND_COLLECTIVE_STATUS, null, bearerToken, timeoutMs)
+
+    suspend fun fetchCommandCentreStatusLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_COMMAND_CENTRE_STATUS, null, bearerToken, timeoutMs)
+
+    suspend fun fetchMemoriesLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_MEMORY_ROOT, null, bearerToken, timeoutMs)
+
+    suspend fun syncMemoriesLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        memories: org.json.JSONArray,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> {
+        val payload = JSONObject().put("memories", memories)
+        return executeJsonRequest("POST", baseUrl, PATH_MEMORY_SYNC, payload, bearerToken, timeoutMs)
+    }
+
+    suspend fun executeMasterMindTask(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        agent: String,
+        task: String,
+        authorized: Boolean,
+        customPrompt: String = "",
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> {
+        if (!authorized) {
+            return BackendApiResult.Failure("Owner authorization required before executing Master Mind task.")
+        }
+        val payload = JSONObject().apply {
+            put("agent", agent.trim())
+            put("task", task.trim())
+            put("authorized", true)
+            if (customPrompt.isNotBlank()) put("customPrompt", customPrompt.trim())
+        }
+        return executeJsonRequest("POST", baseUrl, PATH_MASTERMIND_EXECUTE, payload, bearerToken, timeoutMs)
+    }
+
+    suspend fun fetchIntegrationsLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_INTEGRATIONS, null, bearerToken, timeoutMs)
+
+    suspend fun fetchToolSettingsLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_TOOL_SETTINGS, null, bearerToken, timeoutMs)
+
+    suspend fun fetchWhatsAppLogsLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_WHATSAPP_LOGS, null, bearerToken, timeoutMs)
+
+    suspend fun prepareWhatsAppOnBackend(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        recipientQuery: String,
+        phone: String,
+        message: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> {
+        val payload = JSONObject().apply {
+            put("recipientQuery", recipientQuery.trim())
+            put("phone", phone.trim())
+            put("message", message.trim())
+        }
+        return executeJsonRequest("POST", baseUrl, PATH_WHATSAPP_PREPARE, payload, bearerToken, timeoutMs)
+    }
+
+    suspend fun fetchBrowserAgentsStatusLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_BROWSER_AGENTS_STATUS, null, bearerToken, timeoutMs)
+
+    suspend fun fetchDailyReportTodayLive(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        bearerToken: String?,
+        timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS
+    ): BackendApiResult<JSONObject> = executeJsonRequest("GET", baseUrl, PATH_DAILY_REPORT_TODAY, null, bearerToken, timeoutMs)
 
     private fun readBounded(stream: InputStream, maxChars: Int): String {
         val sb = StringBuilder()

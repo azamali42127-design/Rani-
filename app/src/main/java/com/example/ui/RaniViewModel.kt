@@ -66,6 +66,8 @@ import com.example.engine.MasterMindLearningEngine
 import com.example.engine.MasterMindLearningState
 import com.example.engine.ModelSelectionEngine
 import com.example.engine.PermissionManagerEngine
+import com.example.engine.RailwayIntegrationUiState
+import com.example.engine.RailwayMasterIntegrationBridge
 import com.example.engine.RaniNotificationManagerEngine
 import com.example.engine.SelfDiagnosticSnapshot
 import com.example.engine.SystemIntelligenceAlert
@@ -724,6 +726,10 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     val dailyReportState: StateFlow<DailyReportSnapshot> = dailyReportEngine.state
     val extendedEnginesRegistry: ExtendedEnginesRegistry = ExtendedEnginesRegistry()
     val extendedRegistryState: StateFlow<ExtendedRegistryUiState> = extendedEnginesRegistry.state
+
+    // v1.24 Big Rani Railway Master Integration & 14-Engine Repair Bridge (zero duplicates).
+    val railwayIntegrationBridge: RailwayMasterIntegrationBridge = RailwayMasterIntegrationBridge(appContext)
+    val railwayIntegrationState: StateFlow<RailwayIntegrationUiState> = railwayIntegrationBridge.state
 
     private val _commandCentreBigRaniState = MutableStateFlow(BigRaniConnectionSnapshot())
     val commandCentreBigRaniState: StateFlow<BigRaniConnectionSnapshot> = _commandCentreBigRaniState.asStateFlow()
@@ -9336,6 +9342,29 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     fun generateDailyReportNow() {
         val snap = buildLiveDailyReportSnapshot()
         _actionBanner.value = "Daily report generated (${snap.formattedTime})"
+    }
+
+    fun runRailway14EngineDiagnostics() {
+        viewModelScope.launch {
+            val res = railwayIntegrationBridge.runAll14EngineDiagnostics(
+                modelSelectionEngine = modelSelectionEngine,
+                toolCount = toolCallingEngine.state.value.tools.size,
+                agentCount = agentManagerEngine.state.value.agents.size
+            )
+            _actionBanner.value = "Railway 14-Engine check: ${res.passCount} PASS, ${res.needsActionCount} need action, ${res.failCount} FAIL"
+        }
+    }
+
+    fun syncRailwaySharedMemory() {
+        viewModelScope.launch {
+            val res = railwayIntegrationBridge.syncSharedMemoryWithRailway()
+            _actionBanner.value = "${res.verdict.label}: ${res.detail}"
+        }
+    }
+
+    fun openWhatsAppWebSafely() {
+        val res = com.example.phone.PhoneActionExecutor.openWhatsAppWebInBrowser(appContext)
+        _actionBanner.value = res.statusHindi
     }
 
     private fun buildLiveDailyReportSnapshot(): DailyReportSnapshot {
