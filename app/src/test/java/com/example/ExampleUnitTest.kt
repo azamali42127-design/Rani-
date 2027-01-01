@@ -466,8 +466,8 @@ class ExampleUnitTest {
     @Test
     fun agentManagerEngineManagesLifecyclePriorityAndTaskDispatch() = runBlocking {
         val agentMgr = com.example.engine.AgentManagerEngine()
-        assertEquals(12, agentMgr.state.value.agents.size)
-        assertEquals(12, agentMgr.state.value.activeCount)
+        assertEquals(19, agentMgr.state.value.agents.size)
+        assertEquals(19, agentMgr.state.value.activeCount)
 
         agentMgr.toggleAgentEnabled("creator_researcher", false)
         val blockedLog = agentMgr.dispatchTask("creator_researcher", "Find AI trends") { "ok" }
@@ -485,9 +485,9 @@ class ExampleUnitTest {
 
         agentMgr.pauseAllAgents("Test pause")
         assertEquals(0, agentMgr.state.value.activeCount)
-        assertEquals(12, agentMgr.state.value.pausedCount)
+        assertEquals(19, agentMgr.state.value.pausedCount)
         agentMgr.resumeAllAgents("Test resume")
-        assertEquals(12, agentMgr.state.value.activeCount)
+        assertEquals(19, agentMgr.state.value.activeCount)
         agentMgr.release()
     }
 
@@ -590,7 +590,7 @@ class ExampleUnitTest {
         val resumedRec = master.executeMasterDirective("Resume system") { "OK" }
         assertTrue(resumedRec.succeeded)
         assertFalse(master.state.value.emergencyKillSwitch)
-        assertEquals(12, agentMgr.state.value.activeCount)
+        assertEquals(19, agentMgr.state.value.activeCount)
         master.release()
         agentMgr.release()
     }
@@ -641,7 +641,7 @@ class ExampleUnitTest {
 
         assertTrue(agentMgr.state.value.autoOnDemandIsolation)
         assertEquals(0, agentMgr.state.value.activeCount)
-        assertEquals(12, agentMgr.state.value.pausedCount)
+        assertEquals(19, agentMgr.state.value.pausedCount)
 
         var activeDuringDispatch = 0
         var activeIdDuringDispatch: String? = null

@@ -52,12 +52,21 @@ import com.example.engine.CollectiveMemoryDashboardState
 import com.example.engine.CollectiveMemoryEngine
 import com.example.engine.CommandCentreActivityItem
 import com.example.engine.CommandModuleState
+import com.example.engine.DailyReportEngine
+import com.example.engine.DailyReportSnapshot
 import com.example.engine.EngineTeamTalkBus
 import com.example.engine.EngineTeamTalkState
+import com.example.engine.TeamTalkKind
+import com.example.engine.ExtendedEnginesRegistry
+import com.example.engine.ExtendedRegistryUiState
+import com.example.engine.IntegrationManagerEngine
 import com.example.engine.LearnedPreferenceEntry
 import com.example.engine.MasterMindController
 import com.example.engine.MasterMindLearningEngine
 import com.example.engine.MasterMindLearningState
+import com.example.engine.ModelSelectionEngine
+import com.example.engine.PermissionManagerEngine
+import com.example.engine.RaniNotificationManagerEngine
 import com.example.engine.SelfDiagnosticSnapshot
 import com.example.engine.SystemIntelligenceAlert
 import com.example.engine.SystemIntelligenceBrain
@@ -65,6 +74,8 @@ import com.example.engine.SystemIntelligenceState
 import com.example.engine.ThreeServerLoadBalancer
 import com.example.engine.ThreeServerRole
 import com.example.engine.ThreeServerState
+import com.example.engine.WebsiteChangeWatcherEngine
+import com.example.engine.WebsiteWatcherState
 import com.example.engine.AssistantToolsSuiteEngine
 import com.example.engine.AssistantToolsSuiteState
 import com.example.engine.AutonomousAutomationEngine
@@ -688,6 +699,32 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
 
     val teamTalkState: StateFlow<EngineTeamTalkState> = EngineTeamTalkBus.state
 
+    // v1.23 Extended Engines (6 NEW + 5 REUSED) & 14 Agents coordinator — non-monitor engines sleep until needed.
+    val permissionManagerEngine: PermissionManagerEngine = PermissionManagerEngine(appContext)
+    val notificationManagerEngine: RaniNotificationManagerEngine = RaniNotificationManagerEngine(appContext)
+    val integrationManagerEngine: IntegrationManagerEngine = IntegrationManagerEngine(appContext)
+    val modelSelectionEngine: ModelSelectionEngine = ModelSelectionEngine(
+        textModelsProvider = { serverManagementEngine.availableTextModels },
+        liveModelsProvider = { serverManagementEngine.availableLiveModels }
+    )
+    val websiteChangeWatcherEngine: WebsiteChangeWatcherEngine = WebsiteChangeWatcherEngine(
+        onChangeDetected = { url, detail ->
+            EngineTeamTalkBus.postMessage(
+                fromId = "website_watcher",
+                toId = "master_mind",
+                kind = TeamTalkKind.ALERT,
+                text = "Website changed: $url — $detail",
+                critical = false
+            )
+            _actionBanner.value = "Website changed: $url"
+        }
+    )
+    val websiteWatcherState: StateFlow<WebsiteWatcherState> = websiteChangeWatcherEngine.state
+    val dailyReportEngine: DailyReportEngine = DailyReportEngine(appContext)
+    val dailyReportState: StateFlow<DailyReportSnapshot> = dailyReportEngine.state
+    val extendedEnginesRegistry: ExtendedEnginesRegistry = ExtendedEnginesRegistry()
+    val extendedRegistryState: StateFlow<ExtendedRegistryUiState> = extendedEnginesRegistry.state
+
     private val _commandCentreBigRaniState = MutableStateFlow(BigRaniConnectionSnapshot())
     val commandCentreBigRaniState: StateFlow<BigRaniConnectionSnapshot> = _commandCentreBigRaniState.asStateFlow()
 
@@ -1251,6 +1288,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         serverManagementEngine.probeAllServers()
         toolCallingEngine.setAutoOnDemandMode(true)
         monitoringEngine.startMonitoring()
+        websiteChangeWatcherEngine.startAlwaysOnLoop()
 
         // Rule 3, 5, 6: Observe Firestore rani_tasks strictly when signed in with Google
         try {
@@ -9237,6 +9275,90 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         _actionBanner.value = "Plan (${plan.detectedLanguage.label}): ${plan.recommendedEngine} via ${plan.routingDomain.name}"
     }
 
+    fun runExtendedEnginesRealChecks() {
+        viewModelScope.launch {
+            val firebaseReady = try {
+                com.google.firebase.FirebaseApp.getApps(appContext).isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+            val result = extendedEnginesRegistry.runRealVerificationSweep(
+                permissionManager = permissionManagerEngine,
+                notificationManager = notificationManagerEngine,
+                integrationManager = integrationManagerEngine,
+                modelSelection = modelSelectionEngine,
+                websiteWatcher = websiteChangeWatcherEngine,
+                dailyReportBuilder = { buildLiveDailyReportSnapshot() },
+                threeServerState = threeServerState.value,
+                monitorSummary = monitorSummary.value,
+                hasProactiveEngineActive = proactiveState.value.autoProactiveEnabled,
+                hasPersonalizationEnabled = masterMindLearningState.value.learningEnabled,
+                hasSearchConfigured = firebaseReady,
+                isLiveVoiceAvailable = true
+            )
+            _actionBanner.value = result.lastCheckSummary
+        }
+    }
+
+    fun autoRouteExtendedCommand(command: String) {
+        viewModelScope.launch {
+            val outcome = extendedEnginesRegistry.autoRouteTask(
+                command = command,
+                permissionManager = permissionManagerEngine,
+                notificationManager = notificationManagerEngine,
+                integrationManager = integrationManagerEngine,
+                modelSelection = modelSelectionEngine,
+                websiteWatcher = websiteChangeWatcherEngine,
+                dailyReportAction = { buildLiveDailyReportSnapshot().reportText },
+                threeServerState = threeServerState.value
+            )
+            _actionBanner.value = "${outcome.targetName}: ${outcome.summary}"
+        }
+    }
+
+    fun addWatcherUrl(rawUrl: String) {
+        val (ok, msg) = websiteChangeWatcherEngine.addUrl(rawUrl)
+        _actionBanner.value = if (ok) "Watching URL: $msg" else msg
+    }
+
+    fun removeWatcherUrl(url: String) {
+        websiteChangeWatcherEngine.removeUrl(url)
+        _actionBanner.value = "Removed watched URL: $url"
+    }
+
+    fun checkWatcherUrlsNow() {
+        viewModelScope.launch {
+            val res = websiteChangeWatcherEngine.checkAllNow()
+            _actionBanner.value = res.lastSummary
+        }
+    }
+
+    fun generateDailyReportNow() {
+        val snap = buildLiveDailyReportSnapshot()
+        _actionBanner.value = "Daily report generated (${snap.formattedTime})"
+    }
+
+    private fun buildLiveDailyReportSnapshot(): DailyReportSnapshot {
+        val tasks = automationEngine.tasksWithSteps.value.map { it.task }
+        val permCheck = permissionManagerEngine.state.value.let {
+            if (it.lastCheckedMs > 0L) it else permissionManagerEngine.checkAllPermissions()
+        }
+        val servers = threeServerState.value.servers
+        val mem = collectiveMemoryState.value
+        return dailyReportEngine.generateRealDailyReport(
+            serverOnlineCount = servers.count { it.health == com.example.engine.ThreeServerHealth.ONLINE },
+            serverTotalCount = servers.size,
+            openIncidentsCount = monitorIncidents.value.count { !it.resolved },
+            runningTasksCount = tasks.count { it.status.equals(AutomationTaskStatus.RUNNING.name, ignoreCase = true) },
+            completedTasksCount = tasks.count { it.status.equals(AutomationTaskStatus.COMPLETED.name, ignoreCase = true) },
+            failedTasksCount = tasks.count { it.status.equals(AutomationTaskStatus.FAILED.name, ignoreCase = true) },
+            memoryLtmCount = mem.ltmActiveCount,
+            memoryTurnsCount = mem.conversationalCount,
+            watcherSummary = websiteWatcherState.value.lastSummary,
+            missingPermissionsCount = permCheck.missingCount
+        )
+    }
+
     private fun loadSavedThreeServerUrls(): Map<ThreeServerRole, String> {
         return try {
             ThreeServerRole.entries.mapNotNull { role ->
@@ -9311,6 +9433,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
         RaniDriveForegroundService.stop(appContext)
         automationEngine.release()
         monitoringEngine.release()
+        websiteChangeWatcherEngine.release()
         memoryEngine.release()
         voiceIntelligenceEngine.release()
         agentOrchestrationEngine.release()

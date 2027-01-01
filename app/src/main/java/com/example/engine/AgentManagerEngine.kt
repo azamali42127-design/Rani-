@@ -28,7 +28,7 @@ class AgentManagerEngine(
             AgentManagerState(
                 agents = defaultManagedAgents(),
                 maxConcurrentAgents = 4,
-                lastPolicyNote = "12 Agents registered • Concurrency cap 4"
+                lastPolicyNote = "19 Agents registered • Concurrency cap 4"
             )
         )
     )
@@ -544,6 +544,55 @@ class AgentManagerEngine(
                 roleTitle = "GPS Trips, Fuel & Expense Reports",
                 category = ManagedAgentCategory.TELEMETRY,
                 priority = ManagedAgentPriority.LOW
+            ),
+            ManagedAgentProfile(
+                id = "agent_writing",
+                name = "Writing Agent",
+                roleTitle = "Text, Messages & Document Drafting (Sleeps Until Needed)",
+                category = ManagedAgentCategory.ASSISTANT,
+                priority = ManagedAgentPriority.NORMAL
+            ),
+            ManagedAgentProfile(
+                id = "agent_document",
+                name = "Document Agent",
+                roleTitle = "Reads & Summarizes Docs/PDFs via DOCS_COACH",
+                category = ManagedAgentCategory.ASSISTANT,
+                priority = ManagedAgentPriority.NORMAL
+            ),
+            ManagedAgentProfile(
+                id = "agent_image",
+                name = "Image Agent",
+                roleTitle = "Image Generation & Editing via IMAGE_STUDIO",
+                category = ManagedAgentCategory.CREATOR,
+                priority = ManagedAgentPriority.NORMAL
+            ),
+            ManagedAgentProfile(
+                id = "agent_reminder",
+                name = "Reminder Agent",
+                roleTitle = "Alarms, Follow-Ups & Timed Reminders",
+                category = ManagedAgentCategory.AUTOMATION,
+                priority = ManagedAgentPriority.NORMAL
+            ),
+            ManagedAgentProfile(
+                id = "agent_email",
+                name = "Email Agent",
+                roleTitle = "Gmail Compose Intent (Asks Before Sending)",
+                category = ManagedAgentCategory.AUTOMATION,
+                priority = ManagedAgentPriority.LOW
+            ),
+            ManagedAgentProfile(
+                id = "agent_seeing",
+                name = "Seeing Agent",
+                roleTitle = "Bridge to VisionAgentsEngine (Camera & Screen)",
+                category = ManagedAgentCategory.ASSISTANT,
+                priority = ManagedAgentPriority.HIGH
+            ),
+            ManagedAgentProfile(
+                id = "agent_doing",
+                name = "Doing Agent",
+                roleTitle = "Bridge to MobileAutomationEngine & ToolCallingEngine",
+                category = ManagedAgentCategory.AUTOMATION,
+                priority = ManagedAgentPriority.HIGH
             )
         )
     }
