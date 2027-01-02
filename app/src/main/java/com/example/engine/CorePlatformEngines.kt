@@ -347,7 +347,7 @@ class ModelSelectionEngine(
             else -> ModelTaskTier.FAST_VOICE
         }
         val pool = if (tier == ModelTaskTier.LIVE_AUDIO) {
-            liveModelsProvider().ifEmpty { listOf("gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-preview-12-2025") }
+            liveModelsProvider().ifEmpty { listOf("gemini-4-live", "gemini-3.8-live") }
         } else {
             textModelsProvider().ifEmpty { listOf("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash") }
         }

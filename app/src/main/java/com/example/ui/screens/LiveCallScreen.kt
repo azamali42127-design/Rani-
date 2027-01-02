@@ -135,7 +135,7 @@ fun LiveCallScreen(
     liveTranslateEnabled: Boolean = false,
     liveTranslateSource: String = "Urdu",
     liveTranslateTarget: String = "English",
-    activeLiveModel: String = "gemini-3.1-flash-live-preview",
+    activeLiveModel: String = "gemini-4-live",
     liveFallbackNotice: String? = null,
     liveStreamError: String? = null,
     bargeInEnabled: Boolean = true,
@@ -438,15 +438,20 @@ fun LiveCallScreen(
                         selectedLeadingIconColor = EmeraldSuccess
                     )
                 )
-                val isPrimaryLive = activeLiveModel.equals("gemini-3.1-flash-live-preview", ignoreCase = true) ||
-                    activeLiveModel.startsWith("gemini-3.1-flash-live", ignoreCase = true)
+                val isPrimaryLive = activeLiveModel.equals("gemini-4-live", ignoreCase = true)
+                val isStableFallback = activeLiveModel.equals("gemini-3.8-live", ignoreCase = true)
+                val badgeText = when {
+                    isPrimaryLive -> "Gemini 4 Live"
+                    isStableFallback -> "Gemini 3.8 Live"
+                    else -> "Backup Live (${activeLiveModel.take(14)})"
+                }
                 FilterChip(
                     selected = true,
                     onClick = {},
                     modifier = Modifier.testTag("live_call_model_badge"),
                     label = {
                         Text(
-                            text = if (isPrimaryLive) "Gemini 3.1 Live" else "Backup Live (${activeLiveModel.take(14)})",
+                            text = badgeText,
                             maxLines = 1
                         )
                     },

@@ -21,14 +21,14 @@ private const val TAG = "RaniNetworkConfig"
  */
 data class LiveNetworkConfig(
     val primaryLiveModel: String = DEFAULT_LIVE_AUDIO_MODEL,
-    val fallbackLiveModel: String = DEFAULT_LIVE_AUDIO_MODEL,
-    val secondaryLegacyLiveModel: String = DEFAULT_LIVE_AUDIO_MODEL,
+    val fallbackLiveModel: String = SECONDARY_LIVE_AUDIO_MODEL,
+    val secondaryLegacyLiveModel: String = LEGACY_LIVE_AUDIO_MODEL,
     val liveTranslateModel: String = DEFAULT_LIVE_AUDIO_MODEL,
-    val liveTranslateFallbackModel: String = DEFAULT_LIVE_AUDIO_MODEL,
+    val liveTranslateFallbackModel: String = SECONDARY_LIVE_AUDIO_MODEL,
     val initialBackoffMs: Long = 1_000L,
     val maxBackoffMs: Long = 15_000L,
     val backoffMultiplier: Double = 2.0,
-    val maxConsecutiveRetriesBeforeFallback: Int = 2,
+    val maxConsecutiveRetriesBeforeFallback: Int = 1,
     val enableSessionResumption: Boolean = true,
     val audioInputSampleRateHz: Int = 16_000,
     val audioOutputSampleRateHz: Int = 24_000,
@@ -66,6 +66,7 @@ data class LiveNetworkConfig(
 
     fun isModelUnavailableOrQuotaError(errorMessage: String?, isQuotaError: Boolean): Boolean {
         if (isQuotaError) return true
+        if (isServerClosedChannelError(errorMessage)) return true
         val lower = errorMessage.orEmpty().lowercase()
         return listOf(
             "not found",
@@ -74,6 +75,9 @@ data class LiveNetworkConfig(
             "not supported",
             "unavailable",
             "unknown model",
+            "deprecated",
+            "retired",
+            "shutdown",
             "bidi",
             "generatecontent",
             "quota",
@@ -83,14 +87,65 @@ data class LiveNetworkConfig(
     }
 
     companion object {
-        const val DEFAULT_LIVE_AUDIO_MODEL = "gemini-3.1-flash-live-preview"
-        const val SECONDARY_LIVE_AUDIO_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
+        // Verified directly against https://firebase.google.com/docs/ai-logic/models.md.txt
+        const val DEFAULT_LIVE_AUDIO_MODEL = "gemini-4-live"
+        const val SECONDARY_LIVE_AUDIO_MODEL = "gemini-3.8-live"
+        const val LEGACY_LIVE_AUDIO_MODEL = "gemini-3.1-flash-live-preview"
         const val DEFAULT_TEXT_CHAT_MODEL = "gemini-3.5-flash-lite"
 
         val VERIFIED_LIVE_AUDIO_MODELS: List<String> = listOf(
             DEFAULT_LIVE_AUDIO_MODEL,
-            SECONDARY_LIVE_AUDIO_MODEL
+            SECONDARY_LIVE_AUDIO_MODEL,
+            LEGACY_LIVE_AUDIO_MODEL
         )
+
+        fun isServerClosedChannelError(errorMessage: String?): Boolean {
+            val lower = errorMessage.orEmpty().lowercase()
+            if (lower.isBlank()) return false
+            return listOf(
+                "channel was closed",
+                "closed by the server",
+                "connection closed",
+                "socket closed",
+                "websocket",
+                "broken pipe",
+                "connection reset",
+                "unexpected eof",
+                "end of stream",
+                "1006",
+                "1011",
+                "1012",
+                "1002",
+                "1003"
+            ).any { it in lower }
+        }
+
+        fun buildLiveSessionDiagnostic(
+            modelName: String,
+            attempt: Int,
+            minimalMode: Boolean,
+            elapsedMs: Long,
+            outgoingAudioChunks: Long,
+            incomingAudioChunks: Long,
+            rawError: String
+        ): String {
+            val lower = rawError.lowercase()
+            val hint = when {
+                "app check" in lower || "appcheck" in lower || "403" in lower || "permission_denied" in lower ->
+                    "Check Firebase App Check registration & ensure Firebase AI Logic is enabled for this project."
+                "401" in lower || "unauthenticated" in lower || "api_key_invalid" in lower ->
+                    "Authentication rejected by Firebase/Gemini API. Verify google-services.json & project setup."
+                "404" in lower || "not found" in lower || "unknown model" in lower ->
+                    "Model '$modelName' is unavailable on this backend; fallback to gemini-3.8-live is required."
+                "channel was closed" in lower || "closed by the server" in lower ->
+                    "Server closed the WebSocket channel (common causes: App Check enforcement, AI Logic disabled on Firebase project, unsupported model/config, or proxy/network drop)."
+                "timeout" in lower || "timed out" in lower ->
+                    "WebSocket handshake timed out. Check internet stability and retry."
+                else -> "Check internet connectivity, Firebase AI Logic status, and App Check."
+            }
+            val modeLabel = if (minimalMode) "clean audio-only" else "full multimodal"
+            return "$rawError [model=$modelName, mode=$modeLabel, attempt=${attempt + 1}, elapsed=${elapsedMs}ms, outChunks=$outgoingAudioChunks, inChunks=$incomingAudioChunks] Hint: $hint"
+        }
 
         fun sanitizeModelId(raw: String?): String {
             return raw.orEmpty()

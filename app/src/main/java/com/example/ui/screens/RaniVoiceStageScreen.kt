@@ -169,7 +169,7 @@ fun RaniVoiceStageScreen(
     quotaCooldown: QuotaCooldownState?,
     vadSpeechActive: Boolean,
     liveStreamError: String? = null,
-    activeLiveModel: String = "gemini-3.1-flash-live-preview",
+    activeLiveModel: String = "gemini-4-live",
     onRetryLiveCall: () -> Unit = {},
     inlineImageOverlay: InlineGeneratedImageOverlay?,
     activeInAppUrl: String?,

@@ -1111,12 +1111,14 @@ class ExampleUnitTest {
     @Test
     fun gemini4LiveModelRoutingAndLiveTranslationWork() {
         val netCfg = com.example.network.LiveNetworkConfig()
-        assertEquals("gemini-3.1-flash-live-preview", netCfg.primaryLiveModel)
-        assertEquals("gemini-3.1-flash-live-preview", netCfg.liveTranslateModel)
-        assertEquals("gemini-3.1-flash-live-preview", netCfg.fallbackLiveModel)
+        assertEquals("gemini-4-live", netCfg.primaryLiveModel)
+        assertEquals("gemini-4-live", netCfg.liveTranslateModel)
+        assertEquals("gemini-3.8-live", netCfg.fallbackLiveModel)
+        assertEquals("gemini-3.1-flash-live-preview", netCfg.secondaryLegacyLiveModel)
+        assertTrue(netCfg.primaryLiveModel != netCfg.fallbackLiveModel)
 
         assertEquals(
-            "gemini-3.1-flash-live-preview",
+            "gemini-4-live",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1125,7 +1127,7 @@ class ExampleUnitTest {
             )
         )
         assertEquals(
-            "gemini-3.1-flash-live-preview",
+            "gemini-4-live",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1134,7 +1136,7 @@ class ExampleUnitTest {
             )
         )
         assertEquals(
-            "gemini-3.1-flash-live-preview",
+            "gemini-3.8-live",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1144,10 +1146,36 @@ class ExampleUnitTest {
         )
         assertTrue(netCfg.isModelUnavailableOrQuotaError("404 model not found", isQuotaError = false))
         assertTrue(netCfg.isModelUnavailableOrQuotaError("unknown error", isQuotaError = true))
+        assertTrue(LiveNetworkConfig.isServerClosedChannelError("Channel was closed by the server."))
+        assertTrue(netCfg.isModelUnavailableOrQuotaError("Channel was closed by the server.", isQuotaError = false))
+        assertFalse(LiveNetworkConfig.isServerClosedChannelError("AudioRecord permission denied"))
+
+        // Exponential backoff curve: 1s -> 2s -> 4s -> 8s -> 15s cap
+        assertEquals(1_000L, netCfg.computeBackoffDelayMs(0))
+        assertEquals(2_000L, netCfg.computeBackoffDelayMs(1))
+        assertEquals(4_000L, netCfg.computeBackoffDelayMs(2))
+        assertEquals(8_000L, netCfg.computeBackoffDelayMs(3))
+        assertEquals(15_000L, netCfg.computeBackoffDelayMs(4))
+        assertEquals(15_000L, netCfg.computeBackoffDelayMs(8))
+
+        val diag = LiveNetworkConfig.buildLiveSessionDiagnostic(
+            modelName = "gemini-4-live",
+            attempt = 0,
+            minimalMode = true,
+            elapsedMs = 420L,
+            outgoingAudioChunks = 0L,
+            incomingAudioChunks = 0L,
+            rawError = "Channel was closed by the server."
+        )
+        assertTrue(diag.contains("model=gemini-4-live"))
+        assertTrue(diag.contains("clean audio-only"))
+        assertTrue(diag.contains("outChunks=0"))
+        assertTrue(diag.contains("inChunks=0"))
+        assertTrue(diag.contains("App Check", ignoreCase = true))
 
         // Strict live audio vs text chat separation
         assertEquals(
-            "gemini-3.1-flash-live-preview",
+            "gemini-4-live",
             netCfg.resolveSessionModel(
                 primaryOverride = "gemini-3.5-flash-lite",
                 fallbackOverride = "gemini-4-hydrogen",
@@ -1164,12 +1192,14 @@ class ExampleUnitTest {
                 useFallback = false
             )
         )
+        assertTrue(LiveNetworkConfig.isAudioCapableLiveModel("gemini-4-live"))
+        assertTrue(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.8-live"))
         assertTrue(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.1-flash-live-preview"))
         assertTrue(LiveNetworkConfig.isAudioCapableLiveModel("gemini-2.5-flash-native-audio-preview-12-2025"))
         assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.5-flash-lite"))
         assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-4-hydrogen"))
         assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.8-flash"))
-        assertEquals("gemini-3.1-flash-live-preview", LiveNetworkConfig.coerceLiveAudioModel("gemini-3.5-flash-lite"))
+        assertEquals("gemini-4-live", LiveNetworkConfig.coerceLiveAudioModel("gemini-3.5-flash-lite"))
 
         // Non-transient live errors must stop spinner immediately instead of looping forever
         assertTrue(LiveNetworkConfig.isNonTransientLiveFatalError("HTTP 400 Invalid argument"))
@@ -1459,7 +1489,7 @@ class ExampleUnitTest {
         assertTrue(autoToolEngine.state.value.tools.first { it.name == "server_management_control" }.enabled)
         assertTrue(autoToolEngine.state.value.tools.first { it.name == "check_free_server_dns_uptime" }.enabled)
 
-        assertEquals(30_000L, com.example.service.RaniLiveStreamManager.HEARTBEAT_INTERVAL_MS)
+        assertEquals(15_000L, com.example.service.RaniLiveStreamManager.HEARTBEAT_INTERVAL_MS)
         assertTrue(corePrompt.contains("Talk like a warm, honest friend"))
         assertTrue(corePrompt.contains("नेटवर्क में दिक्कत है"))
         assertTrue(corePrompt.contains("आपकी बात साफ़ नहीं आई, कृपया दोबारा बोलिए।"))
