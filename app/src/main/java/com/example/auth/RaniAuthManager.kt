@@ -343,6 +343,63 @@ object RaniAuthManager {
         }
     }
 
+    /**
+     * Authenticates directly with Firebase Authentication (`signInWithEmailAndPassword`)
+     * so `FirebaseAuth.getInstance().currentUser` becomes signed_in and persists automatically
+     * across app restarts. Also attempts Railway session exchange in the background without
+     * blocking Firebase sign-in success.
+     */
+    fun signInWithFirebaseEmailPassword(
+        context: Context,
+        email: String,
+        password: String,
+        scope: CoroutineScope,
+        onAuthSuccess: (AuthUserProfile) -> Unit,
+        onError: (String) -> Unit,
+        onBackendSyncWarning: ((String) -> Unit)? = null
+    ) {
+        val cleanEmail = email.trim()
+        if (!AuthInputValidator.isValidEmail(cleanEmail)) {
+            onError("Please enter a valid email address.")
+            return
+        }
+        if (password.isBlank()) {
+            onError("Please enter your password.")
+            return
+        }
+        scope.launch {
+            try {
+                val result = Firebase.auth
+                    .signInWithEmailAndPassword(cleanEmail, password)
+                    .await()
+                val firebaseUser = result.user
+                val user = firebaseUser?.toUserProfile()
+                if (firebaseUser != null && user != null) {
+                    val exchange = runCatching {
+                        persistSsoForFirebaseUser(context, firebaseUser, "Email")
+                    }.getOrNull()
+                    if (exchange is FirebaseBackendExchangeResult.BackendUnavailable) {
+                        onBackendSyncWarning?.invoke(exchange.message)
+                    }
+                    onAuthSuccess(user)
+                } else {
+                    onError("Sign in completed without a Firebase user profile.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Firebase email/password sign-in failed", e)
+                val raw = buildString {
+                    if (e is com.google.firebase.auth.FirebaseAuthException) {
+                        append(e.errorCode).append(" ")
+                    }
+                    append(e.localizedMessage ?: e.message ?: e.javaClass.simpleName)
+                }
+                onError(AuthInputValidator.formatAuthError(raw, "Email/Password"))
+            }
+        }
+    }
+
     suspend fun verifyOrRefreshBackendSession(
         context: Context,
         timeoutMs: Int = RaniFlyBackendClient.DEFAULT_TIMEOUT_MS

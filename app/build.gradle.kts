@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.raniai.v7k2m9"
     minSdk = 24
     targetSdk = 36
-    versionCode = 27
-    versionName = "1.26"
+    versionCode = 29
+    versionName = "1.28"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -109,6 +109,7 @@ dependencies {
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
+  implementation(libs.firebase.appcheck.playintegrity)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   // Uncomment to use Firestore:

@@ -382,22 +382,84 @@ object EngineErrorAdvisor {
         }
 
         // 3) 401 / 403 / App Check / Auth / Permission
-        if (containsAny(lower, "401", "403", "app check", "appcheck", "unauthenticated", "permission_denied", "permission denied", "sign-in", "sign in", "unauthorized")) {
+        if (stage.equals("AUTH_REQUIRED", ignoreCase = true) || containsAny(lower, "auth=signed_out", "user signed out")) {
+            val (problem, why, fix) = when (language) {
+                RaniLanguage.URDU -> Triple(
+                    "$title کے لیے پہلے Sign In ضروری ہے۔",
+                    "Firebase Auth signed_out ہے۔",
+                    "Command Center کھولیں اور Email/Password سے Sign In کر کے دوبارہ Live Call شروع کریں۔"
+                )
+                RaniLanguage.HINDI -> Triple(
+                    "$title के लिए पहले Sign In ज़रूरी है।",
+                    "Firebase Auth signed_out है।",
+                    "Command Center में Email/Password से Sign In करें, फिर Live Call शुरू करें।"
+                )
+                RaniLanguage.ENGLISH -> Triple(
+                    "Sign in is required before starting $title.",
+                    "Firebase Authentication state is signed_out.",
+                    "Open Command Center, sign in with your Email and Password, then start the Live Call again."
+                )
+            }
+            return EngineDiagnosticReport(
+                engineId = normId,
+                engineTitle = title,
+                rawError = fullRaw,
+                errorCodeBadge = "AUTH REQUIRED",
+                problemSummary = problem,
+                whyItHappened = why,
+                easySolution = fix,
+                stage = stage,
+                timestampMs = nowEpochMs
+            )
+        }
+
+        if (stage.equals("APP_CHECK_FAILED", ignoreCase = true) || containsAny(lower, "app check", "appcheck", "app attestation failed")) {
+            val (problem, why, fix) = when (language) {
+                RaniLanguage.URDU -> Triple(
+                    "$title کے لیے Firebase App Check فیل ہو گیا۔",
+                    "App Check ٹوکن نہیں بن سکا یا سرور نے attestation مسترد کر دیا (code 403)۔",
+                    "Debug APK کا debug token Firebase Console → App Check → Manage debug tokens میں شامل کریں (یا Release میں Play Integrity چیک کریں)۔"
+                )
+                RaniLanguage.HINDI -> Triple(
+                    "$title के लिए Firebase App Check फ़ेल हो गया।",
+                    "App Check टोकन नहीं बन सका या attestation अस्वीकार हुआ (code 403)।",
+                    "Debug APK का debug token Firebase Console → App Check → Manage debug tokens में जोड़ें (या Release में Play Integrity जांचें)।"
+                )
+                RaniLanguage.ENGLISH -> Triple(
+                    "Firebase App Check attestation failed for $title.",
+                    "Firebase rejected or failed to issue an App Check token (code 403 / App attestation failed).",
+                    "In Debug APK: copy the App Check debug token from Command Center or Logcat tag 'AppCheckInit' and add it in Firebase Console → App Check → Manage debug tokens. In Release: verify Play Integrity is enabled for secret-quest-jv85f."
+                )
+            }
+            return EngineDiagnosticReport(
+                engineId = normId,
+                engineTitle = title,
+                rawError = fullRaw,
+                errorCodeBadge = if (stage.equals("APP_CHECK_FAILED", ignoreCase = true)) "APP CHECK 403" else "AUTH 403",
+                problemSummary = problem,
+                whyItHappened = why,
+                easySolution = fix,
+                stage = stage,
+                timestampMs = nowEpochMs
+            )
+        }
+
+        if (containsAny(lower, "401", "403", "unauthenticated", "permission_denied", "permission denied", "sign-in", "sign in", "unauthorized")) {
             val (problem, why, fix) = when (language) {
                 RaniLanguage.URDU -> Triple(
                     "$title کو اجازت نہیں ملی (Auth / App Check ایرر)۔",
                     "Google Sign-In لاگ آؤٹ ہے، Firestore اجازت بند ہے، یا Firebase App Check ٹوکن قبول نہیں ہوا۔",
-                    "پہلے آسان حل: Menu → Settings سے دوبارہ Google Sign-In کریں۔ اگر پھر بھی ایرر آئے تو App Check / API کی سیٹنگ چیک کریں۔"
+                    "پہلے آسان حل: Command Center سے Email/Password یا Settings سے Sign-In کریں۔ اگر پھر بھی ایرر آئے تو App Check / API کی سیٹنگ چیک کریں۔"
                 )
                 RaniLanguage.HINDI -> Triple(
                     "$title को अनुमति नहीं मिली (Auth / App Check एरर)।",
-                    "Google Sign-In लॉग-आउट है, Firestore अनुमति बंद है, या App Check टोकन मान्य नहीं है।",
-                    "सबसे आसान हल: Menu → Settings से दोबारा Google Sign-In करें। फिर भी न चले तो App Check / API अनुमति जांचें।"
+                    "Sign-In लॉग-आउट है, Firestore अनुमति बंद है, या App Check टोकन मान्य नहीं है।",
+                    "सबसे आसान हल: Command Center में Email/Password से या Settings से दोबारा Sign-In करें। फिर भी न चले तो App Check / API अनुमति जांचें।"
                 )
                 RaniLanguage.ENGLISH -> Triple(
                     "$title was denied access (Auth / App Check error).",
-                    "Google Sign-In session expired, Firestore denied permission, or App Check token was rejected.",
-                    "Easiest fix: sign in again via Menu → Settings. If it persists, check Firebase App Check / API permissions."
+                    "Sign-in session expired, Firestore denied permission, or App Check token was rejected.",
+                    "Easiest fix: sign in via Command Center (Email/Password) or Settings. If it persists, check Firebase App Check / API permissions."
                 )
             }
             return EngineDiagnosticReport(

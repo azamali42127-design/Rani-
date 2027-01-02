@@ -57,6 +57,33 @@ object AuthInputValidator {
                 msg.contains("SESSION_EXPIRED", ignoreCase = true) -> {
                 "Invalid or expired OTP code. Please check the code or request a new OTP."
             }
+            msg.contains("WRONG_PASSWORD", ignoreCase = true) ||
+                msg.contains("wrong-password", ignoreCase = true) ||
+                msg.contains("password is invalid", ignoreCase = true) -> {
+                "Galat password. Kripya sahi password darj karein aur dobara Sign In karein."
+            }
+            msg.contains("INVALID_LOGIN_CREDENTIALS", ignoreCase = true) ||
+                msg.contains("INVALID_CREDENTIAL", ignoreCase = true) ||
+                msg.contains("invalid-credential", ignoreCase = true) ||
+                msg.contains("supplied auth credential is incorrect", ignoreCase = true) -> {
+                "Email ya password galat hai. Kripya check karke dobara Sign In karein."
+            }
+            msg.contains("USER_NOT_FOUND", ignoreCase = true) ||
+                msg.contains("user-not-found", ignoreCase = true) ||
+                msg.contains("no user record", ignoreCase = true) -> {
+                "Is email se koi Firebase account nahi mila. Email check karein ya Firebase Console mein account banayein."
+            }
+            msg.contains("INVALID_EMAIL", ignoreCase = true) ||
+                msg.contains("email address is badly formatted", ignoreCase = true) -> {
+                "Email address sahi format mein nahi hai (example: name@gmail.com)."
+            }
+            msg.contains("USER_DISABLED", ignoreCase = true) -> {
+                "Ye Firebase account disabled hai. Administrator se sampark karein."
+            }
+            msg.contains("network error", ignoreCase = true) ||
+                msg.contains("NETWORK_REQUEST_FAILED", ignoreCase = true) -> {
+                "Internet connection problem. Network check karein aur dobara Sign In karein."
+            }
             msg.contains("TOO_MANY_REQUESTS", ignoreCase = true) ||
                 msg.contains("QUOTA_EXCEEDED", ignoreCase = true) -> {
                 "Too many attempts right now. Please wait a bit before trying again."

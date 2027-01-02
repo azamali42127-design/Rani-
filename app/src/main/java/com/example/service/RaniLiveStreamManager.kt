@@ -91,6 +91,47 @@ enum class LiveStreamState {
     ERROR
 }
 
+data class AppCheckPreflightResult(
+    val ok: Boolean,
+    val detail: String
+)
+
+internal suspend fun fetchAppCheckTokenPreflight(timeoutMs: Long = 6_000L): AppCheckPreflightResult {
+    val initSummary = AppCheckDiagnostics.formatSummary()
+    val projectId = runCatching {
+        FirebaseApp.getInstance().options.projectId.orEmpty()
+    }.getOrDefault("unknown").ifBlank { "unknown" }
+    return try {
+        val result = withTimeoutOrNull(timeoutMs) {
+            FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
+        }
+        when {
+            result == null -> AppCheckPreflightResult(
+                ok = false,
+                detail = "appCheckToken=TIMEOUT (after ${timeoutMs}ms), firebaseProject=$projectId, $initSummary"
+            )
+            result.token.isNotBlank() -> AppCheckPreflightResult(
+                ok = true,
+                detail = "appCheckToken=OK, firebaseProject=$projectId, $initSummary"
+            )
+            else -> AppCheckPreflightResult(
+                ok = false,
+                detail = "appCheckToken=EMPTY, firebaseProject=$projectId, $initSummary"
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val raw = (e.localizedMessage ?: e.message ?: e.javaClass.simpleName)
+            .replace(Regex("[A-Za-z0-9_-]{32,}"), "[redacted]")
+            .take(240)
+        AppCheckPreflightResult(
+            ok = false,
+            detail = "appCheckToken=ERROR($raw), firebaseProject=$projectId, $initSummary"
+        )
+    }
+}
+
 /**
  * Continuous, full-duplex bi-directional audio & visual streaming engine backed by
  * Firebase AI Logic Gemini Live API.
@@ -111,7 +152,13 @@ class RaniLiveStreamManager(
     private val isExternalSpeaking: () -> Boolean = { false },
     private val onModelFallbackNotice: (String) -> Unit = {},
     private val onTranslateWakeDetected: (String) -> Unit = {},
-    private val onLiveError: (rawError: String, stage: String) -> Unit = { _, _ -> }
+    private val onLiveError: (rawError: String, stage: String) -> Unit = { _, _ -> },
+    private val isFirebaseSignedInProvider: () -> Boolean = {
+        runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+    },
+    private val appCheckTokenPreflightProvider: suspend () -> AppCheckPreflightResult = {
+        fetchAppCheckTokenPreflight()
+    }
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -919,6 +966,15 @@ class RaniLiveStreamManager(
                     break
                 }
 
+                if (!isFirebaseSignedInProvider()) {
+                    val projectId = runCatching {
+                        FirebaseApp.getInstance().options.projectId.orEmpty()
+                    }.getOrDefault("unknown").ifBlank { "unknown" }
+                    val authMsg = "Live call shuru nahi ho sakti: user signed out hai (auth=signed_out, firebaseProject=$projectId). Pehle Command Center mein Email/Password se Sign In karein."
+                    failLiveStreamFatal(authMsg, "AUTH_REQUIRED")
+                    break
+                }
+
                 if (!networkMonitor.checkCurrentConnectivity()) {
                     _connectionState.value = LiveStreamState.WAITING_FOR_NETWORK
                     _lastError.value = "Waiting for internet connection to reconnect…"
@@ -950,6 +1006,29 @@ class RaniLiveStreamManager(
                 try {
                     // Always await closing any previous WebSocket session before opening a new one
                     teardownSessionAndAudioSuspend()
+
+                    // Preflight 1: Ensure Firebase Auth is signed in before attempting Live Audio
+                    if (!isFirebaseSignedInProvider()) {
+                        val projectId = runCatching {
+                            FirebaseApp.getInstance().options.projectId.orEmpty()
+                        }.getOrDefault("unknown").ifBlank { "unknown" }
+                        val authMsg = "Live call shuru nahi ho sakti: user signed out hai (auth=signed_out, firebaseProject=$projectId). Pehle Command Center mein Email/Password se Sign In karein."
+                        failLiveStreamFatal(authMsg, "AUTH_REQUIRED")
+                        break
+                    }
+
+                    // Preflight 2: Fetch Firebase App Check token BEFORE opening WebSocket so
+                    // attestation errors show clearly instead of "Channel was closed by the server."
+                    val preflight = appCheckTokenPreflightProvider()
+                    if (!preflight.ok) {
+                        val debugHint = AppCheckDiagnostics.debugTokenForConsole
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { " | Debug Token (add in Firebase Console -> App Check): $it" }
+                            .orEmpty()
+                        val appCheckMsg = "Firebase App Check fail hua — Live call nahi jud sakti. ${preflight.detail}$debugHint"
+                        failLiveStreamFatal(appCheckMsg, "APP_CHECK_FAILED")
+                        break
+                    }
 
                     val minimalMode = useMinimalLiveConfig
                     val model = createLiveModel(modelName, minimalAudioOnly = minimalMode)
@@ -1217,8 +1296,13 @@ class RaniLiveStreamManager(
                         failLiveStreamFatal(diagnostic, "CONNECT_FATAL")
                         break
                     } else if (attempt >= MAX_TRANSIENT_RECONNECT_ATTEMPTS) {
+                        val finalDiag = if (authDiag == null) {
+                            "$diagnostic | ${collectLiveAuthDiagnostic()}"
+                        } else {
+                            diagnostic
+                        }
                         failLiveStreamFatal(
-                            "Live call stopped after ${attempt + 1} attempts: $diagnostic",
+                            "Live call stopped after ${attempt + 1} attempts: $finalDiag",
                             "RECONNECT_EXHAUSTED"
                         )
                         break

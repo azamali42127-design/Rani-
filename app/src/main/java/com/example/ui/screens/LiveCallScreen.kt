@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Hearing
@@ -138,6 +139,9 @@ fun LiveCallScreen(
     activeLiveModel: String = "gemini-4-live",
     liveFallbackNotice: String? = null,
     liveStreamError: String? = null,
+    liveCloseDiagnostic: String? = null,
+    onOpenErrorReports: () -> Unit = {},
+    onCopyFeedback: (String) -> Unit = {},
     bargeInEnabled: Boolean = true,
     bargeInCount: Int = 0,
     micLevel: Float = 0f,
@@ -874,6 +878,8 @@ fun LiveCallScreen(
             }
 
             if (quotaCooldown == null && (streamState == LiveStreamState.ERROR || !liveStreamError.isNullOrBlank())) {
+                val errText = liveStreamError.orEmpty().ifBlank { "Live audio failed to connect." }
+                val fullReason = liveCloseDiagnostic?.takeIf { it.isNotBlank() } ?: errText
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color(0xFF33111C),
@@ -882,34 +888,70 @@ fun LiveCallScreen(
                         .border(1.5.dp, LotusCoral, RoundedCornerShape(18.dp))
                         .testTag("live_call_error_banner")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
                                 text = "Live Error ($activeLiveModel)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = LotusCoral,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                text = liveStreamError.orEmpty().ifBlank { "Live audio failed to connect." },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Rani Live Error", fullReason))
+                                    onCopyFeedback("Full live error copied")
+                                },
+                                modifier = Modifier.testTag("live_call_error_copy_btn")
+                            ) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy live error",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                        Button(
-                            onClick = onReconnectNow,
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = MidnightIndigo),
-                            modifier = Modifier.height(48.dp)
+                        Text(
+                            text = errText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Retry", fontWeight = FontWeight.Bold)
+                            Button(
+                                onClick = onReconnectNow,
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = MidnightIndigo),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("live_call_error_retry_btn")
+                            ) {
+                                Text("Retry", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = onOpenErrorReports,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F1D2C), contentColor = Color.White),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("live_call_error_details_btn")
+                            ) {
+                                Text("Details", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }

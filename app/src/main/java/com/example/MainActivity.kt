@@ -226,6 +226,7 @@ private fun RaniAppRoot(
     val activeLiveModel by viewModel.activeLiveModel.collectAsStateWithLifecycle()
     val liveFallbackNotice by viewModel.liveFallbackNotice.collectAsStateWithLifecycle()
     val liveStreamError by viewModel.liveStreamError.collectAsStateWithLifecycle()
+    val liveCloseDiagnostic by viewModel.liveCloseDiagnostic.collectAsStateWithLifecycle()
     val liveUserTranscript by viewModel.liveUserTranscript.collectAsStateWithLifecycle()
     val liveAssistantTranscript by viewModel.liveAssistantTranscript.collectAsStateWithLifecycle()
     val micLevel by viewModel.micLevel.collectAsStateWithLifecycle()
@@ -1071,6 +1072,7 @@ private fun RaniAppRoot(
                                     quotaCooldown = quotaCooldown,
                                     vadSpeechActive = vadSpeechActive,
                                     liveStreamError = liveStreamError,
+                                    liveCloseDiagnostic = liveCloseDiagnostic,
                                     activeLiveModel = activeLiveModel,
                                     onRetryLiveCall = { requestMicAndRun(PendingMicAction.LIVE_CALL) },
                                     inlineImageOverlay = inlineImageOverlay,

@@ -7,14 +7,14 @@ import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
+import java.util.UUID
 
 private const val TAG = "AppCheckInit"
 
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 data class AppCheckInitStatus(
     val mode: String = "UNINITIALIZED",
@@ -28,6 +28,15 @@ object AppCheckDiagnostics {
     var status: AppCheckInitStatus = AppCheckInitStatus()
         internal set
 
+    /**
+     * Device-local App Check debug allowlist UUID (populated strictly in BuildConfig.DEBUG builds
+     * so the owner can register this debug device inside Firebase Console -> App Check).
+     * Never populated in release builds and never holds an App Check JWT response token.
+     */
+    @Volatile
+    var debugTokenForConsole: String? = null
+        internal set
+
     fun formatSummary(): String {
         val s = status
         val proj = s.projectId.ifBlank { "unknown" }
@@ -38,39 +47,50 @@ object AppCheckDiagnostics {
 
 /**
  * Configures Firebase App Check before any UI, ViewModel, or Firebase AI Logic call.
- * Uses synchronous commit() in debug builds so the debug token is persisted before
- * DebugAppCheckProviderFactory reads SharedPreferences.
+ * - Debug builds use DebugAppCheckProviderFactory, persist any launch Intent extra or generated
+ *   device debug UUID synchronously with commit(), and log the allowlist token to Logcat.
+ * - Release builds use PlayIntegrityAppCheckProviderFactory for Android attestation.
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
-        val projectId = runCatching {
-            FirebaseApp.getInstance().options.projectId.orEmpty()
-        }.getOrDefault("")
+        val app = FirebaseApp.getInstance()
+        val projectId = runCatching { app.options.projectId.orEmpty() }.getOrDefault("")
 
         if (BuildConfig.DEBUG) {
-            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
-            val hasIntentSecret = !debugToken.isNullOrEmpty()
+            val intentDebugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()
+            val hasIntentSecret = !intentDebugToken.isNullOrEmpty()
+            val persistenceKey = app.persistenceKey
+            val prefs = context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE
+            )
 
-            if (hasIntentSecret) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
-            } else {
-                Log.w(
-                    TAG,
-                    "No FIREBASE_APPCHECK_DEBUG_TOKEN Intent extra found for project=$projectId. " +
-                        "Unregistered debug UUIDs fail App Check attestation if enforcement is enabled."
-                )
+            val activeDebugSecret: String = when {
+                !intentDebugToken.isNullOrEmpty() -> {
+                    // Synchronous commit() guarantees DebugAppCheckProviderFactory reads it immediately.
+                    prefs.edit().putString(DEBUG_SECRET_KEY, intentDebugToken).commit()
+                    intentDebugToken
+                }
+                else -> {
+                    val existing = prefs.getString(DEBUG_SECRET_KEY, null)?.trim()
+                    if (!existing.isNullOrEmpty()) {
+                        existing
+                    } else {
+                        val generated = UUID.randomUUID().toString()
+                        prefs.edit().putString(DEBUG_SECRET_KEY, generated).commit()
+                        generated
+                    }
+                }
             }
+
+            AppCheckDiagnostics.debugTokenForConsole = activeDebugSecret
+            Log.i(
+                TAG,
+                "App Check DEBUG token (add in Firebase Console -> App Check -> Apps -> Manage debug tokens for project=$projectId): $activeDebugSecret"
+            )
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
@@ -82,39 +102,16 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed for project=$projectId.")
         } else {
-            val resId = context.resources.getIdentifier(
-                RECAPTCHA_SITE_KEY_RES,
-                "string",
-                context.packageName
+            AppCheckDiagnostics.debugTokenForConsole = null
+            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                PlayIntegrityAppCheckProviderFactory.getInstance()
             )
-            if (resId != 0) {
-                val siteKey = context.getString(resId)
-                if (siteKey.isNotBlank()) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                    )
-                    AppCheckDiagnostics.status = AppCheckInitStatus(
-                        mode = "RECAPTCHA",
-                        projectId = projectId,
-                        hasIntentDebugSecret = false
-                    )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for project=$projectId.")
-                } else {
-                    AppCheckDiagnostics.status = AppCheckInitStatus(
-                        mode = "MISSING_SITE_KEY",
-                        projectId = projectId,
-                        initError = "recaptcha_site_key is blank"
-                    )
-                    Log.e(TAG, "recaptcha_site_key resource string is blank.")
-                }
-            } else {
-                AppCheckDiagnostics.status = AppCheckInitStatus(
-                    mode = "MISSING_SITE_KEY",
-                    projectId = projectId,
-                    initError = "recaptcha_site_key resource not found"
-                )
-                Log.e(TAG, "recaptcha_site_key string resource not found in package.")
-            }
+            AppCheckDiagnostics.status = AppCheckInitStatus(
+                mode = "PLAY_INTEGRITY",
+                projectId = projectId,
+                hasIntentDebugSecret = false
+            )
+            Log.d(TAG, "PlayIntegrityAppCheckProviderFactory installed for project=$projectId.")
         }
     } catch (e: Exception) {
         AppCheckDiagnostics.status = AppCheckDiagnostics.status.copy(

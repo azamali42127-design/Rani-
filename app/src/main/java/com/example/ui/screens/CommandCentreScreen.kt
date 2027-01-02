@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.auth.AuthUserProfile
 import com.example.engine.CommandCentreActivityItem
 import com.example.engine.CommandCentreStateMapper
 import com.example.engine.CommandCentreTaskItem
@@ -68,6 +69,7 @@ import com.example.engine.CommandModuleState
 import com.example.engine.CommandTaskState
 import com.example.engine.CoreIntelligenceNode
 import com.example.engine.EngineTeamTalkState
+import com.example.ui.components.CommandCentreAuthCard
 import com.example.ui.components.CommandCentreGraphCard
 import com.example.ui.components.engineModuleIcon
 import com.example.ui.components.moduleStateColor
@@ -94,6 +96,14 @@ fun CommandCentreScreen(
     onSimulateCrashRepair: () -> Unit,
     onToggleFloatingBar: () -> Unit,
     onApproveBigAction: (Boolean) -> Unit,
+    authUser: AuthUserProfile? = null,
+    isLoginFormVisible: Boolean = false,
+    isAuthSubmitting: Boolean = false,
+    authError: String? = null,
+    onToggleLoginForm: (Boolean) -> Unit = {},
+    onSignInEmailPassword: (email: String, password: String) -> Unit = { _, _ -> },
+    onSignOut: () -> Unit = {},
+    onAuthStatusMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var expandedEngineId by remember { mutableStateOf<String?>(null) }
@@ -209,6 +219,20 @@ fun CommandCentreScreen(
                         }
                     }
                 }
+            }
+
+            // 1b. Firebase Authentication Login / Sign Out Card
+            item {
+                CommandCentreAuthCard(
+                    authUser = authUser,
+                    isLoginFormVisible = isLoginFormVisible,
+                    isSubmitting = isAuthSubmitting,
+                    authError = authError,
+                    onToggleLoginForm = onToggleLoginForm,
+                    onSignInClick = onSignInEmailPassword,
+                    onSignOutClick = onSignOut,
+                    onStatusMessage = onAuthStatusMessage
+                )
             }
 
             // 2. Main Conversation Memory Hub + Live Engine Connections Graph

@@ -9,19 +9,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.RaniAuthManager
+import com.example.auth.toUserProfile
 import com.example.engine.CommandCentreStateMapper
 import com.example.service.RaniFloatingBarService
 import com.example.ui.NavDestination
 import com.example.ui.RaniViewModel
 import com.example.ui.screens.CommandCentreScreen
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 
 /**
  * Modular route wrapper for Command Centre keeping MainActivity compact,
  * syncing real status from Big Rani only while visible (battery friendly),
+ * wiring inline Firebase Auth Email/Password login & sign-out,
  * and preserving active live call & mic continuity across screen switches.
  */
 @Composable
@@ -31,6 +37,7 @@ fun CommandCentreRoute(
     onStatusMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val teamState by viewModel.teamTalkState.collectAsStateWithLifecycle()
     val bigRaniState by viewModel.commandCentreBigRaniState.collectAsStateWithLifecycle()
     val syncEvents by viewModel.commandCentreSyncEvents.collectAsStateWithLifecycle()
@@ -42,8 +49,25 @@ fun CommandCentreRoute(
     val isLiveCallActive by viewModel.isLiveCallActive.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val isStreamingAudio by viewModel.isStreamingAudio.collectAsStateWithLifecycle()
+    val openLoginRequested by viewModel.openCommandCentreLoginForm.collectAsStateWithLifecycle()
     val isFloatingBarRunning by RaniFloatingBarService.isRunning.collectAsStateWithLifecycle()
     var hasOverlayPermission by remember { mutableStateOf(RaniFloatingBarService.canDrawOverlays(context)) }
+
+    // Observe Firebase Auth directly so Command Center accurately reflects signed_in/signed_out
+    // for Live Audio & Firestore persistence across app restarts.
+    val firebaseAuthUser by RaniAuthManager.observeAuthUser()
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser?.toUserProfile())
+    var isLoginFormVisible by remember { mutableStateOf(false) }
+    var isAuthSubmitting by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openLoginRequested) {
+        if (openLoginRequested) {
+            isLoginFormVisible = true
+            authError = null
+            viewModel.consumeCommandCentreLoginForm()
+        }
+    }
 
     // Poll existing Big Rani endpoints while Command Centre is visible only.
     LaunchedEffect(Unit) {
@@ -88,6 +112,48 @@ fun CommandCentreRoute(
         isLiveCallActive = isLiveCallActive,
         hasOverlayPermission = hasOverlayPermission,
         isFloatingBarRunning = isFloatingBarRunning,
+        authUser = firebaseAuthUser,
+        isLoginFormVisible = isLoginFormVisible,
+        isAuthSubmitting = isAuthSubmitting,
+        authError = authError,
+        onToggleLoginForm = { show ->
+            isLoginFormVisible = show
+            if (!show) authError = null
+        },
+        onSignInEmailPassword = { email, password ->
+            isAuthSubmitting = true
+            authError = null
+            RaniAuthManager.signInWithFirebaseEmailPassword(
+                context = context,
+                email = email,
+                password = password,
+                scope = coroutineScope,
+                onAuthSuccess = { user ->
+                    isAuthSubmitting = false
+                    isLoginFormVisible = false
+                    authError = null
+                    viewModel.markOnboardingBypassComplete()
+                    onStatusMessage("Signed in as ${user.email ?: user.displayName}. Ab Live Call shuru kar sakte hain.")
+                },
+                onError = { msg ->
+                    isAuthSubmitting = false
+                    authError = msg
+                },
+                onBackendSyncWarning = { warning ->
+                    onStatusMessage(warning)
+                }
+            )
+        },
+        onSignOut = {
+            isAuthSubmitting = true
+            authError = null
+            RaniAuthManager.signOut(context, coroutineScope) {
+                isAuthSubmitting = false
+                isLoginFormVisible = true
+                onStatusMessage("Signed out. Dobara Sign In karne ke liye Email/Password daalein.")
+            }
+        },
+        onAuthStatusMessage = onStatusMessage,
         onSyncBigRani = { viewModel.syncCommandCentreFromBigRani(userInitiated = true) },
         onOpenVoiceChat = { viewModel.navigateTo(NavDestination.VOICE) },
         onOpenMemory = {

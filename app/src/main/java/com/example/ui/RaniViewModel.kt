@@ -365,7 +365,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 title = "${diag.engineTitle} • ${diag.errorCodeBadge}",
                 source = diag.engineId,
                 stage = stage,
-                detail = cleanRaw.take(1600),
+                detail = cleanRaw.take(4000),
                 timestampMs = now,
                 problemSummary = diag.problemSummary,
                 whyItHappened = diag.whyItHappened,
@@ -737,6 +737,18 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     private val _commandCentreSyncEvents = MutableStateFlow<List<CommandCentreActivityItem>>(emptyList())
     val commandCentreSyncEvents: StateFlow<List<CommandCentreActivityItem>> = _commandCentreSyncEvents.asStateFlow()
 
+    private val _openCommandCentreLoginForm = MutableStateFlow(false)
+    val openCommandCentreLoginForm: StateFlow<Boolean> = _openCommandCentreLoginForm.asStateFlow()
+
+    fun requestCommandCentreLoginForm() {
+        _openCommandCentreLoginForm.value = true
+        _activeNav.value = NavDestination.COMMAND_CENTRE
+    }
+
+    fun consumeCommandCentreLoginForm() {
+        _openCommandCentreLoginForm.value = false
+    }
+
     private val _recentCollectiveLogs = MutableStateFlow<List<com.example.data.CollectiveOrchestrationLogEntity>>(emptyList())
     val recentCollectiveLogs: StateFlow<List<com.example.data.CollectiveOrchestrationLogEntity>> = _recentCollectiveLogs.asStateFlow()
 
@@ -844,6 +856,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     val activeLiveModel: StateFlow<String> = liveStreamManager.activeModelName
     val liveFallbackNotice: StateFlow<String?> = liveStreamManager.fallbackNotice
     val liveStreamError: StateFlow<String?> = liveStreamManager.lastError
+    val liveCloseDiagnostic: StateFlow<String?> = liveStreamManager.lastCloseDiagnostic
     val isNetworkConnected: StateFlow<Boolean> = liveStreamManager.isNetworkConnected
     val networkLabel: StateFlow<String> = liveStreamManager.networkLabel
     val bargeInEnabled: StateFlow<Boolean> = liveStreamManager.bargeInEnabled
@@ -3575,6 +3588,29 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
             voiceEngine.speak(activeQuota.message, settings.value.language)
             return
         }
+        val isFirebaseSignedIn = runCatching {
+            FirebaseAuth.getInstance().currentUser != null
+        }.getOrDefault(false)
+        if (!isFirebaseSignedIn) {
+            val loginMsg = "Pehle Command Center mein Email/Password se Sign In karein, phir Live Call shuru hogi."
+            _isLiveCallActive.value = false
+            liveCallTimerJob?.cancel()
+            liveCallTimerJob = null
+            _voiceAiState.value = AiUiState.Error(loginMsg)
+            _actionBanner.value = loginMsg
+            recordEngineDiagnostic(
+                engineId = "gemini_live",
+                rawError = "Live call blocked before start: auth=signed_out. $loginMsg",
+                stage = "AUTH_REQUIRED",
+                notifyRani = false,
+                speakNow = false,
+                triggerQuotaCooldown = false,
+                targetAiState = _voiceAiState
+            )
+            requestCommandCentreLoginForm()
+            return
+        }
+
         refreshPermissionState()
         _activeNav.value = NavDestination.VOICE
         if (!checkMicPermissionGranted()) {

@@ -169,6 +169,7 @@ fun RaniVoiceStageScreen(
     quotaCooldown: QuotaCooldownState?,
     vadSpeechActive: Boolean,
     liveStreamError: String? = null,
+    liveCloseDiagnostic: String? = null,
     activeLiveModel: String = "gemini-4-live",
     onRetryLiveCall: () -> Unit = {},
     inlineImageOverlay: InlineGeneratedImageOverlay?,
@@ -486,9 +487,10 @@ fun RaniVoiceStageScreen(
                             }
                             IconButton(
                                 onClick = {
+                                    val fullText = liveCloseDiagnostic?.takeIf { it.isNotBlank() } ?: errText
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Rani Live Error", errText))
-                                    onCopyFeedback("Live error copied")
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Rani Live Error", fullText))
+                                    onCopyFeedback("Full live error copied")
                                 },
                                 modifier = Modifier.testTag("live_voice_error_copy_button")
                             ) {
