@@ -766,7 +766,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     val roomAdminEngine: RoomAdminEngine = RoomAdminEngine()
     val roomAdminState: StateFlow<RoomAdminState> = roomAdminEngine.state
 
-    val liveStreamManager = RaniLiveStreamManager(
+    val liveStreamManager: RaniLiveStreamManager = RaniLiveStreamManager(
         context = appContext,
         networkMonitor = networkMonitor,
         onTurnPersisted = { userText, assistantText ->
@@ -801,6 +801,27 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 targetAiState = _voiceAiState
             )
             _actionBanner.value = "Live Error: ${rawError.take(140)}"
+        },
+        onWorkingModelVerified = { modelName ->
+            viewModelScope.launch {
+                runCatching { repository.recordWorkingLiveModel(modelName) }
+            }
+        },
+        onLiveDiscoveryUpdated = { result ->
+            viewModelScope.launch {
+                val csv = result.discoveredFromGoogle.joinToString(",")
+                runCatching { repository.saveLiveDiscovery(csv, result.statusMessage) }
+                serverManagementEngine.applyDiscoveredLiveModels(
+                    models = result.candidates,
+                    primary = result.primaryModel,
+                    backup = result.backupModel
+                )
+            }
+        },
+        onLiveCloseCaptured = { code, reason ->
+            viewModelScope.launch {
+                runCatching { repository.recordLiveCloseDiagnostic(code, reason) }
+            }
         }
     )
 
@@ -857,6 +878,7 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
     val liveFallbackNotice: StateFlow<String?> = liveStreamManager.fallbackNotice
     val liveStreamError: StateFlow<String?> = liveStreamManager.lastError
     val liveCloseDiagnostic: StateFlow<String?> = liveStreamManager.lastCloseDiagnostic
+    val liveDiagnostics: StateFlow<com.example.network.LiveModelDiagnostics> = liveStreamManager.liveDiagnostics
     val isNetworkConnected: StateFlow<Boolean> = liveStreamManager.isNetworkConnected
     val networkLabel: StateFlow<String> = liveStreamManager.networkLabel
     val bargeInEnabled: StateFlow<Boolean> = liveStreamManager.bargeInEnabled
@@ -1613,6 +1635,40 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                         autoSwitch = autoSwitch,
                         liveTranslateEnabled = settings.value.liveTranslateEnabled,
                         liveTranslateTarget = settings.value.liveTranslateTarget
+                    )
+                }
+        }
+
+        viewModelScope.launch {
+            settings
+                .map {
+                    listOf(
+                        it.configuredPrimaryLiveModel,
+                        it.configuredBackupLiveModel,
+                        it.lastWorkingLiveModel,
+                        it.discoveredLiveModelsCsv,
+                        it.lastLiveDiscoveryStatus,
+                        it.lastLiveCloseCode.toString(),
+                        it.lastLiveCloseReason
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { values ->
+                    val cached = values[3].split(",").map { it.trim() }.filter { it.isNotBlank() }
+                    liveStreamManager.applyPersistedLiveModelConfig(
+                        configuredPrimary = values[0],
+                        configuredBackup = values[1],
+                        lastWorkingModel = values[2],
+                        cachedModels = cached,
+                        discoveryStatus = values[4],
+                        lastCloseCode = values[5].toIntOrNull() ?: 0,
+                        lastCloseReason = values[6]
+                    )
+                    val diag = liveStreamManager.liveDiagnostics.value
+                    serverManagementEngine.applyDiscoveredLiveModels(
+                        models = cached,
+                        primary = diag.primaryModel,
+                        backup = diag.backupModel
                     )
                 }
         }
@@ -7162,6 +7218,33 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectPrimaryLiveModel(model: String) {
         serverManagementEngine.selectPrimaryLiveModel(model)
+        val srv = serverManagementEngine.state.value
+        viewModelScope.launch {
+            runCatching { repository.setConfiguredLiveModels(srv.activeLiveModel, srv.fallbackLiveModel) }
+        }
+    }
+
+    fun saveCustomLiveModels(primaryModel: String, backupModel: String) {
+        val cleanPrimary = com.example.network.LiveNetworkConfig.sanitizeModelId(primaryModel)
+        val cleanBackup = com.example.network.LiveNetworkConfig.sanitizeModelId(backupModel)
+        viewModelScope.launch {
+            runCatching { repository.setConfiguredLiveModels(cleanPrimary, cleanBackup) }
+            liveStreamManager.updateLiveModelRouting(cleanPrimary, cleanBackup, serverManagementEngine.state.value.forceFallbackMode)
+            val diag = liveStreamManager.liveDiagnostics.value
+            serverManagementEngine.applyDiscoveredLiveModels(
+                models = diag.discoveredModels,
+                primary = diag.primaryModel,
+                backup = diag.backupModel
+            )
+            _actionBanner.value = "Live models saved: primary=${diag.primaryModel}, backup=${diag.backupModel}"
+        }
+    }
+
+    fun refreshLiveModelsFromGoogle() {
+        _actionBanner.value = "Checking available Gemini Live models from Google…"
+        serverManagementEngine.refreshLiveModelsFromGoogle { status ->
+            _actionBanner.value = status
+        }
     }
 
     fun toggleServerFailover(enabled: Boolean) {

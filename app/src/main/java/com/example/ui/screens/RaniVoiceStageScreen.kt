@@ -170,7 +170,8 @@ fun RaniVoiceStageScreen(
     vadSpeechActive: Boolean,
     liveStreamError: String? = null,
     liveCloseDiagnostic: String? = null,
-    activeLiveModel: String = "gemini-4-live",
+    activeLiveModel: String = "gemini-3.1-flash-live-preview",
+    liveDiagnostics: com.example.network.LiveModelDiagnostics? = null,
     onRetryLiveCall: () -> Unit = {},
     inlineImageOverlay: InlineGeneratedImageOverlay?,
     activeInAppUrl: String?,
@@ -487,7 +488,10 @@ fun RaniVoiceStageScreen(
                             }
                             IconButton(
                                 onClick = {
-                                    val fullText = liveCloseDiagnostic?.takeIf { it.isNotBlank() } ?: errText
+                                    val fullText = buildString {
+                                        liveDiagnostics?.let { appendLine(it.formatForClipboard()) }
+                                        append(liveCloseDiagnostic?.takeIf { it.isNotBlank() } ?: errText)
+                                    }.trim()
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("Rani Live Error", fullText))
                                     onCopyFeedback("Full live error copied")
@@ -501,6 +505,16 @@ fun RaniVoiceStageScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                        }
+                        if (liveDiagnostics != null) {
+                            Text(
+                                text = "Primary: ${liveDiagnostics.primaryModel} • Backup: ${liveDiagnostics.backupModel}" +
+                                    (liveDiagnostics.lastCloseCode?.let { " • Close $it" }.orEmpty()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         SelectionContainer {
                             Text(

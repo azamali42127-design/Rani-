@@ -740,7 +740,8 @@ fun RealTimeErrorReportDialog(
     reports: List<ErrorProblemReport>,
     onCopyAll: () -> Unit,
     onClear: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    liveDiagnostics: com.example.network.LiveModelDiagnostics? = null
 ) {
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
@@ -792,6 +793,70 @@ fun RealTimeErrorReportDialog(
                             contentDescription = "Close error report",
                             tint = Color.White
                         )
+                    }
+                }
+
+                if (liveDiagnostics != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF141830),
+                        border = BorderStroke(
+                            1.dp,
+                            if (liveDiagnostics.lastCloseCode != null) LotusCoral.copy(alpha = 0.65f) else ElectricCyan.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("live_diagnostics_details_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Live Audio Model & API Details",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = ElectricCyan
+                            )
+                            Text(
+                                text = "Primary: ${liveDiagnostics.primaryModel} • Backup: ${liveDiagnostics.backupModel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Active: ${liveDiagnostics.activeModel} • Last Working: ${liveDiagnostics.lastWorkingModel.ifBlank { "None verified yet" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFDAD7EE)
+                            )
+                            Text(
+                                text = "Setup: ${liveDiagnostics.responseModality} only • Voice: ${liveDiagnostics.voiceName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFB7B3D1)
+                            )
+                            Text(
+                                text = "Key Source: ${liveDiagnostics.apiKeySource} (${liveDiagnostics.firebaseProject})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFB7B3D1)
+                            )
+                            if (liveDiagnostics.lastCloseCode != null || liveDiagnostics.lastCloseReason.isNotBlank()) {
+                                Text(
+                                    text = "WS Close: code=${liveDiagnostics.lastCloseCode ?: "N/A"} — ${liveDiagnostics.lastCloseReason.ifBlank { "no reason" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = LotusCoral
+                                )
+                            }
+                            Text(
+                                text = liveDiagnostics.discoveryStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF9C98B8),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 

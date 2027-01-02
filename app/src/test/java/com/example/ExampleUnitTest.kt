@@ -1111,14 +1111,14 @@ class ExampleUnitTest {
     @Test
     fun gemini4LiveModelRoutingAndLiveTranslationWork() {
         val netCfg = com.example.network.LiveNetworkConfig()
-        assertEquals("gemini-4-live", netCfg.primaryLiveModel)
-        assertEquals("gemini-4-live", netCfg.liveTranslateModel)
-        assertEquals("gemini-3.8-live", netCfg.fallbackLiveModel)
-        assertEquals("gemini-3.1-flash-live-preview", netCfg.secondaryLegacyLiveModel)
+        assertEquals("gemini-3.1-flash-live-preview", netCfg.primaryLiveModel)
+        assertEquals("gemini-3.1-flash-live-preview", netCfg.liveTranslateModel)
+        assertEquals("gemini-4-live", netCfg.fallbackLiveModel)
+        assertEquals("gemini-3.8-live", netCfg.secondaryLegacyLiveModel)
         assertTrue(netCfg.primaryLiveModel != netCfg.fallbackLiveModel)
 
         assertEquals(
-            "gemini-4-live",
+            "gemini-3.1-flash-live-preview",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1127,7 +1127,7 @@ class ExampleUnitTest {
             )
         )
         assertEquals(
-            "gemini-4-live",
+            "gemini-3.1-flash-live-preview",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1136,7 +1136,7 @@ class ExampleUnitTest {
             )
         )
         assertEquals(
-            "gemini-3.8-live",
+            "gemini-4-live",
             netCfg.resolveSessionModel(
                 primaryOverride = netCfg.primaryLiveModel,
                 fallbackOverride = netCfg.fallbackLiveModel,
@@ -1175,7 +1175,7 @@ class ExampleUnitTest {
 
         // Strict live audio vs text chat separation
         assertEquals(
-            "gemini-4-live",
+            "gemini-3.1-flash-live-preview",
             netCfg.resolveSessionModel(
                 primaryOverride = "gemini-3.5-flash-lite",
                 fallbackOverride = "gemini-4-hydrogen",
@@ -1199,7 +1199,7 @@ class ExampleUnitTest {
         assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.5-flash-lite"))
         assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-4-hydrogen"))
         assertFalse(LiveNetworkConfig.isAudioCapableLiveModel("gemini-3.8-flash"))
-        assertEquals("gemini-4-live", LiveNetworkConfig.coerceLiveAudioModel("gemini-3.5-flash-lite"))
+        assertEquals("gemini-3.1-flash-live-preview", LiveNetworkConfig.coerceLiveAudioModel("gemini-3.5-flash-lite"))
 
         // Non-transient live errors must stop spinner immediately instead of looping forever
         assertTrue(LiveNetworkConfig.isNonTransientLiveFatalError("HTTP 400 Invalid argument"))

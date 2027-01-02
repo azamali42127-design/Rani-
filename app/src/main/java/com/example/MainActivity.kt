@@ -244,6 +244,7 @@ private fun RaniAppRoot(
     val sharedScreenFrame by viewModel.sharedScreenFrame.collectAsStateWithLifecycle()
     val quotaCooldown by viewModel.quotaCooldown.collectAsStateWithLifecycle()
     val engineDiagnostics by viewModel.engineDiagnostics.collectAsStateWithLifecycle()
+    val liveDiagnostics by viewModel.liveDiagnostics.collectAsStateWithLifecycle()
     val studioAttachedImages by viewModel.studioAttachedImages.collectAsStateWithLifecycle()
     val studioGeneratedBitmap by viewModel.studioGeneratedBitmap.collectAsStateWithLifecycle()
     val studioAspectRatio by viewModel.studioAspectRatio.collectAsStateWithLifecycle()
@@ -610,11 +611,16 @@ private fun RaniAppRoot(
             if (showErrorReportDialog) {
                 RealTimeErrorReportDialog(
                     reports = errorReports,
+                    liveDiagnostics = liveDiagnostics,
                     onCopyAll = {
-                        val text = buildFullErrorReportText(errorReports)
+                        val text = buildString {
+                            appendLine(liveDiagnostics.formatForClipboard())
+                            appendLine()
+                            append(buildFullErrorReportText(errorReports))
+                        }.trim()
                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                         cm?.setPrimaryClip(android.content.ClipData.newPlainText("Rani AI Error Report", text))
-                        showAuthSnackbar("Error report copied (${errorReports.size})")
+                        showAuthSnackbar("Error & live diagnostics copied (${errorReports.size})")
                     },
                     onClear = {
                         viewModel.clearErrorReports()
@@ -1074,6 +1080,7 @@ private fun RaniAppRoot(
                                     liveStreamError = liveStreamError,
                                     liveCloseDiagnostic = liveCloseDiagnostic,
                                     activeLiveModel = activeLiveModel,
+                                    liveDiagnostics = liveDiagnostics,
                                     onRetryLiveCall = { requestMicAndRun(PendingMicAction.LIVE_CALL) },
                                     inlineImageOverlay = inlineImageOverlay,
                                     activeInAppUrl = activeInAppUrl,
@@ -1336,8 +1343,71 @@ private fun RaniAgentsHubRoute(
     val videoProjects by viewModel.videoProjects.collectAsStateWithLifecycle()
     val avatarPreviewBitmap by viewModel.avatarPreviewBitmap.collectAsStateWithLifecycle()
     val avatarImageState by viewModel.avatarImageState.collectAsStateWithLifecycle()
-    val selectedEngineTab by viewModel.selectedEngineTab.collectAsStateWithLifecycle()
     val enginesHubMode by viewModel.enginesHubMode.collectAsStateWithLifecycle()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = enginesHubMode == 0,
+                onClick = { viewModel.selectEnginesHubMode(0) },
+                modifier = Modifier.testTag("mode_core_engines_chip"),
+                label = { Text("All 23 Engines & Tools") }
+            )
+            FilterChip(
+                selected = enginesHubMode == 1,
+                onClick = { viewModel.selectEnginesHubMode(1) },
+                modifier = Modifier.testTag("mode_creator_agents_chip"),
+                label = { Text("Creator Agents (6)") }
+            )
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (enginesHubMode == 0) {
+                RaniEnginesHubContent(
+                    viewModel = viewModel,
+                    settings = settings,
+                    onOpenVisionCamera = onOpenVisionCamera
+                )
+            } else {
+                AgentsStudioScreen(
+                    selectedTab = selectedAgentTab,
+                    settings = settings,
+                    agentAiState = agentAiState,
+                    viralTopics = viralTopics,
+                    competitors = competitors,
+                    videoProjects = videoProjects,
+                    avatarPreviewBitmap = avatarPreviewBitmap,
+                    avatarImageState = avatarImageState,
+                    onSelectTab = { viewModel.selectAgentTab(it) },
+                    onRunResearch = { viewModel.runResearcherAgent(it) },
+                    onAddCompetitor = { name, platform -> viewModel.addCompetitor(name, platform) },
+                    onDeleteCompetitor = { viewModel.deleteCompetitor(it) },
+                    onRunCompetitorCheck = { viewModel.runCompetitorAgent() },
+                    onGenerateVideoFromTopic = { viewModel.runVideoGeneratorAgent(it) },
+                    onGenerateAvatarFrame = { viewModel.generateAvatarFramePreview(it) },
+                    onRunVideoEditing = { viewModel.runVideoEditingAgent(it) },
+                    onApproveVideo = { viewModel.approveProject(it) },
+                    onReviseVideo = { viewModel.requestRevision(it) },
+                    onListenScriptHindi = { viewModel.speakText(it) },
+                    onTriggerAutoUpload = { viewModel.triggerAutoUploadShare(it) },
+                    onEditAvatarImage = { bmp -> viewModel.openImageForEditing(bmp) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RaniEnginesHubContent(
+    viewModel: RaniViewModel,
+    settings: com.example.data.RaniSettings,
+    onOpenVisionCamera: () -> Unit
+) {
+    val selectedEngineTab by viewModel.selectedEngineTab.collectAsStateWithLifecycle()
     val orchestratorContextStats by viewModel.orchestratorContextStats.collectAsStateWithLifecycle()
     val delegationHistory by viewModel.delegationHistory.collectAsStateWithLifecycle()
     val automationTasks by viewModel.automationTasks.collectAsStateWithLifecycle()
@@ -1368,29 +1438,6 @@ private fun RaniAgentsHubRoute(
     val drivingState by viewModel.drivingState.collectAsStateWithLifecycle()
     val engineDiagnostics by viewModel.engineDiagnostics.collectAsStateWithLifecycle()
     val quotaCooldown by viewModel.quotaCooldown.collectAsStateWithLifecycle()
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = enginesHubMode == 0,
-                onClick = { viewModel.selectEnginesHubMode(0) },
-                modifier = Modifier.testTag("mode_core_engines_chip"),
-                label = { Text("All 23 Engines & Tools") }
-            )
-            FilterChip(
-                selected = enginesHubMode == 1,
-                onClick = { viewModel.selectEnginesHubMode(1) },
-                modifier = Modifier.testTag("mode_creator_agents_chip"),
-                label = { Text("Creator Agents (6)") }
-            )
-        }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (enginesHubMode == 0) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1466,6 +1513,8 @@ private fun RaniAgentsHubRoute(
                         onTestServerMonitor = { viewModel.testRemoteServerMonitorNow() },
                         onRunRemoteEngineTask = { prompt -> viewModel.runRemoteEngineTaskNow(prompt) },
                         onConfirmRemoteBigAction = { confirmed -> viewModel.confirmRemoteBigActionNow(confirmed) },
+                        onSaveCustomLiveModels = { primary, backup -> viewModel.saveCustomLiveModels(primary, backup) },
+                        onRefreshLiveModels = { viewModel.refreshLiveModelsFromGoogle() },
                         onToggleAutoRecovery = { enabled -> viewModel.toggleAutoRecovery(enabled) },
                         onRunSelfRecoveryNow = { viewModel.runSelfRecoveryNow() },
                         agentManagerState = agentManagerState,
@@ -1563,31 +1612,4 @@ private fun RaniAgentsHubRoute(
                         systemIntelligenceContent = { com.example.ui.components.SystemIntelligenceDashboardRoute(viewModel) }
                     )
                 }
-            } else {
-                AgentsStudioScreen(
-                    selectedTab = selectedAgentTab,
-                    settings = settings,
-                    agentAiState = agentAiState,
-                    viralTopics = viralTopics,
-                    competitors = competitors,
-                    videoProjects = videoProjects,
-                    avatarPreviewBitmap = avatarPreviewBitmap,
-                    avatarImageState = avatarImageState,
-                    onSelectTab = { viewModel.selectAgentTab(it) },
-                    onRunResearch = { viewModel.runResearcherAgent(it) },
-                    onAddCompetitor = { name, platform -> viewModel.addCompetitor(name, platform) },
-                    onDeleteCompetitor = { viewModel.deleteCompetitor(it) },
-                    onRunCompetitorCheck = { viewModel.runCompetitorAgent() },
-                    onGenerateVideoFromTopic = { viewModel.runVideoGeneratorAgent(it) },
-                    onGenerateAvatarFrame = { viewModel.generateAvatarFramePreview(it) },
-                    onRunVideoEditing = { viewModel.runVideoEditingAgent(it) },
-                    onApproveVideo = { viewModel.approveProject(it) },
-                    onReviseVideo = { viewModel.requestRevision(it) },
-                    onListenScriptHindi = { viewModel.speakText(it) },
-                    onTriggerAutoUpload = { viewModel.triggerAutoUploadShare(it) },
-                    onEditAvatarImage = { bmp -> viewModel.openImageForEditing(bmp) }
-                )
-            }
-        }
-    }
 }

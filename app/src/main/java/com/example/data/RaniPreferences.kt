@@ -58,7 +58,14 @@ data class RaniSettings(
     val proactiveQuietEndHour: Int = 7,
     val proactiveMaxPerHour: Int = 3,
     val isOnboardingComplete: Boolean = false,
-    val skipExtraScreens: Boolean = false
+    val skipExtraScreens: Boolean = false,
+    val configuredPrimaryLiveModel: String = "",
+    val configuredBackupLiveModel: String = "",
+    val lastWorkingLiveModel: String = "",
+    val discoveredLiveModelsCsv: String = "",
+    val lastLiveDiscoveryStatus: String = "Auto-discovery pending",
+    val lastLiveCloseCode: Int = 0,
+    val lastLiveCloseReason: String = ""
 )
 
 class RaniPreferences(private val context: Context) {
@@ -83,6 +90,13 @@ class RaniPreferences(private val context: Context) {
         val PROACTIVE_MAX_PER_HOUR = intPreferencesKey("proactive_max_per_hour")
         val IS_ONBOARDING_COMPLETE = booleanPreferencesKey("is_onboarding_complete")
         val SKIP_EXTRA_SCREENS = booleanPreferencesKey("skip_extra_screens")
+        val LIVE_PRIMARY_MODEL = stringPreferencesKey("live_primary_model_override")
+        val LIVE_BACKUP_MODEL = stringPreferencesKey("live_backup_model_override")
+        val LIVE_LAST_WORKING_MODEL = stringPreferencesKey("live_last_working_model")
+        val LIVE_DISCOVERED_MODELS_CSV = stringPreferencesKey("live_discovered_models_csv")
+        val LIVE_DISCOVERY_STATUS = stringPreferencesKey("live_discovery_status")
+        val LIVE_LAST_CLOSE_CODE = intPreferencesKey("live_last_close_code")
+        val LIVE_LAST_CLOSE_REASON = stringPreferencesKey("live_last_close_reason")
     }
 
     val settingsFlow: Flow<RaniSettings> = context.dataStore.data.map { prefs ->
@@ -106,7 +120,14 @@ class RaniPreferences(private val context: Context) {
             proactiveQuietEndHour = (prefs[Keys.PROACTIVE_QUIET_END] ?: 7).coerceIn(0, 23),
             proactiveMaxPerHour = (prefs[Keys.PROACTIVE_MAX_PER_HOUR] ?: 3).coerceIn(1, 20),
             isOnboardingComplete = prefs[Keys.IS_ONBOARDING_COMPLETE] ?: false,
-            skipExtraScreens = prefs[Keys.SKIP_EXTRA_SCREENS] ?: false
+            skipExtraScreens = prefs[Keys.SKIP_EXTRA_SCREENS] ?: false,
+            configuredPrimaryLiveModel = prefs[Keys.LIVE_PRIMARY_MODEL] ?: "",
+            configuredBackupLiveModel = prefs[Keys.LIVE_BACKUP_MODEL] ?: "",
+            lastWorkingLiveModel = prefs[Keys.LIVE_LAST_WORKING_MODEL] ?: "",
+            discoveredLiveModelsCsv = prefs[Keys.LIVE_DISCOVERED_MODELS_CSV] ?: "",
+            lastLiveDiscoveryStatus = prefs[Keys.LIVE_DISCOVERY_STATUS] ?: "Auto-discovery pending",
+            lastLiveCloseCode = prefs[Keys.LIVE_LAST_CLOSE_CODE] ?: 0,
+            lastLiveCloseReason = prefs[Keys.LIVE_LAST_CLOSE_REASON] ?: ""
         )
     }
 
@@ -192,6 +213,37 @@ class RaniPreferences(private val context: Context) {
             if (onboardingComplete) {
                 it[Keys.PERMISSIONS_SHOWN] = true
             }
+        }
+    }
+
+    suspend fun setConfiguredLiveModels(primaryModel: String, backupModel: String) {
+        context.dataStore.edit {
+            it[Keys.LIVE_PRIMARY_MODEL] = primaryModel.trim()
+            it[Keys.LIVE_BACKUP_MODEL] = backupModel.trim()
+        }
+    }
+
+    suspend fun recordWorkingLiveModel(modelName: String) {
+        val clean = modelName.trim()
+        if (clean.isBlank()) return
+        context.dataStore.edit {
+            it[Keys.LIVE_LAST_WORKING_MODEL] = clean
+        }
+    }
+
+    suspend fun saveLiveDiscovery(modelsCsv: String, status: String) {
+        context.dataStore.edit {
+            if (modelsCsv.isNotBlank()) {
+                it[Keys.LIVE_DISCOVERED_MODELS_CSV] = modelsCsv
+            }
+            it[Keys.LIVE_DISCOVERY_STATUS] = status.take(300)
+        }
+    }
+
+    suspend fun recordLiveCloseDiagnostic(code: Int?, reason: String) {
+        context.dataStore.edit {
+            it[Keys.LIVE_LAST_CLOSE_CODE] = code ?: 0
+            it[Keys.LIVE_LAST_CLOSE_REASON] = reason.take(400)
         }
     }
 }

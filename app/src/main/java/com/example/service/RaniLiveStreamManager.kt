@@ -23,7 +23,11 @@ import com.example.ai.QuotaErrorParser
 import com.example.ai.QuotaRetryInfo
 import com.example.data.RaniLanguage
 import com.example.auth.AppCheckDiagnostics
+import com.example.network.LiveModelDiagnostics
+import com.example.network.LiveModelDiscoveryResult
+import com.example.network.LiveModelResolver
 import com.example.network.LiveNetworkConfig
+import com.example.network.LiveWebSocketCloseProbe
 import com.example.network.RaniNetworkMonitor
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -132,7 +136,10 @@ class RaniLiveStreamManager(
     },
     private val appCheckTokenPreflightProvider: suspend () -> AppCheckPreflightResult = {
         fetchAppCheckTokenPreflight()
-    }
+    },
+    private val onWorkingModelVerified: (String) -> Unit = {},
+    private val onLiveDiscoveryUpdated: (LiveModelDiscoveryResult) -> Unit = {},
+    private val onLiveCloseCaptured: (Int?, String) -> Unit = { _, _ -> }
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -221,6 +228,18 @@ class RaniLiveStreamManager(
     private val _lastCloseDiagnostic = MutableStateFlow<String?>(null)
     val lastCloseDiagnostic: StateFlow<String?> = _lastCloseDiagnostic.asStateFlow()
 
+    private val _liveDiagnostics = MutableStateFlow(
+        LiveModelDiagnostics(
+            primaryModel = networkConfig.primaryLiveModel,
+            backupModel = networkConfig.fallbackLiveModel,
+            activeModel = networkConfig.primaryLiveModel,
+            firebaseProject = runCatching {
+                FirebaseApp.getInstance().options.projectId.orEmpty()
+            }.getOrDefault("unknown").ifBlank { "unknown" }
+        )
+    )
+    val liveDiagnostics: StateFlow<LiveModelDiagnostics> = _liveDiagnostics.asStateFlow()
+
     val isNetworkConnected: StateFlow<Boolean> = networkMonitor.isConnected
     val networkLabel: StateFlow<String> = networkMonitor.networkLabel
 
@@ -246,10 +265,25 @@ class RaniLiveStreamManager(
     private var onWakeTriggered: ((String) -> Unit)? = null
 
     @Volatile
-    private var primaryLiveModelOverride: String = networkConfig.primaryLiveModel
+    private var primaryLiveModelOverride: String = ""
 
     @Volatile
-    private var fallbackLiveModelOverride: String = networkConfig.fallbackLiveModel
+    private var fallbackLiveModelOverride: String = ""
+
+    @Volatile
+    private var rememberedWorkingLiveModel: String = ""
+
+    @Volatile
+    private var cachedDiscoveredLiveModels: List<String> = emptyList()
+
+    @Volatile
+    private var candidateLiveModels: List<String> = LiveNetworkConfig.VERIFIED_LIVE_AUDIO_MODELS
+
+    @Volatile
+    private var candidateModelIndex: Int = 0
+
+    @Volatile
+    private var discoveryAttemptedForSession: Boolean = false
 
     @Volatile
     private var forceFallbackLiveModel: Boolean = false
@@ -262,6 +296,9 @@ class RaniLiveStreamManager(
 
     @Volatile
     private var useMinimalLiveConfig: Boolean = false
+
+    @Volatile
+    private var useBareAudioOnlyConfig: Boolean = false
 
     @Volatile
     private var fallbackTriedMinimalConfig: Boolean = false
@@ -461,20 +498,102 @@ class RaniLiveStreamManager(
         }
     }
 
+    fun applyPersistedLiveModelConfig(
+        configuredPrimary: String,
+        configuredBackup: String,
+        lastWorkingModel: String,
+        cachedModels: List<String>,
+        discoveryStatus: String,
+        lastCloseCode: Int,
+        lastCloseReason: String
+    ) {
+        primaryLiveModelOverride = LiveNetworkConfig.sanitizeModelId(configuredPrimary)
+        fallbackLiveModelOverride = LiveNetworkConfig.sanitizeModelId(configuredBackup)
+        rememberedWorkingLiveModel = LiveNetworkConfig.sanitizeModelId(lastWorkingModel)
+        cachedDiscoveredLiveModels = cachedModels
+            .map { LiveNetworkConfig.sanitizeModelId(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val (backup, candidates) = LiveModelResolver.buildRankedCandidates(
+            discoveredFromGoogle = cachedDiscoveredLiveModels,
+            configuredPrimary = primaryLiveModelOverride,
+            configuredBackup = fallbackLiveModelOverride,
+            lastWorkingModel = rememberedWorkingLiveModel
+        )
+        candidateLiveModels = candidates
+        val primary = candidates.first()
+        if (_activeModelName.value.isBlank() || !desiredActive) {
+            _activeModelName.value = primary
+        }
+        _liveDiagnostics.value = _liveDiagnostics.value.copy(
+            primaryModel = primary,
+            backupModel = backup,
+            activeModel = _activeModelName.value,
+            lastWorkingModel = rememberedWorkingLiveModel,
+            discoveredModels = cachedDiscoveredLiveModels,
+            discoveryStatus = discoveryStatus.ifBlank { _liveDiagnostics.value.discoveryStatus },
+            lastCloseCode = lastCloseCode.takeIf { it > 0 } ?: _liveDiagnostics.value.lastCloseCode,
+            lastCloseReason = lastCloseReason.ifBlank { _liveDiagnostics.value.lastCloseReason }
+        )
+    }
+
+    suspend fun refreshLiveModelsCatalog(forceUserSelection: Boolean = false): LiveModelDiscoveryResult {
+        val result = LiveModelResolver.discoverLiveAudioModels(
+            configuredPrimary = primaryLiveModelOverride,
+            configuredBackup = fallbackLiveModelOverride,
+            lastWorkingModel = rememberedWorkingLiveModel,
+            cachedModels = cachedDiscoveredLiveModels
+        )
+        if (result.discoveredFromGoogle.isNotEmpty()) {
+            cachedDiscoveredLiveModels = result.discoveredFromGoogle
+        }
+        candidateLiveModels = result.candidates
+        val projectId = runCatching {
+            FirebaseApp.getInstance().options.projectId.orEmpty()
+        }.getOrDefault("unknown").ifBlank { "unknown" }
+        _liveDiagnostics.value = _liveDiagnostics.value.copy(
+            primaryModel = result.primaryModel,
+            backupModel = result.backupModel,
+            activeModel = if (forceUserSelection || !desiredActive) result.primaryModel else _activeModelName.value,
+            lastWorkingModel = rememberedWorkingLiveModel,
+            discoveredModels = if (result.discoveredFromGoogle.isNotEmpty()) result.discoveredFromGoogle else cachedDiscoveredLiveModels,
+            firebaseProject = projectId,
+            discoveryStatus = result.statusMessage,
+            lastCheckedAtMs = result.checkedAtMs
+        )
+        onLiveDiscoveryUpdated(result)
+        return result
+    }
+
     fun updateLiveModelRouting(
         primaryModel: String,
         fallbackModel: String,
         forceFallback: Boolean
     ) {
-        primaryLiveModelOverride = LiveNetworkConfig.coerceLiveAudioModel(
-            primaryModel,
+        val cleanPrimary = LiveNetworkConfig.sanitizeModelId(primaryModel)
+        val cleanFallback = LiveNetworkConfig.sanitizeModelId(fallbackModel)
+        primaryLiveModelOverride = if (cleanPrimary.isBlank()) "" else LiveNetworkConfig.coerceLiveAudioModel(
+            cleanPrimary,
             LiveNetworkConfig.DEFAULT_LIVE_AUDIO_MODEL
         )
-        fallbackLiveModelOverride = LiveNetworkConfig.coerceLiveAudioModel(
-            fallbackModel,
+        fallbackLiveModelOverride = if (cleanFallback.isBlank()) "" else LiveNetworkConfig.coerceLiveAudioModel(
+            cleanFallback,
             LiveNetworkConfig.SECONDARY_LIVE_AUDIO_MODEL
         )
+        val (backup, candidates) = LiveModelResolver.buildRankedCandidates(
+            discoveredFromGoogle = cachedDiscoveredLiveModels,
+            configuredPrimary = primaryLiveModelOverride,
+            configuredBackup = fallbackLiveModelOverride,
+            lastWorkingModel = rememberedWorkingLiveModel
+        )
+        candidateLiveModels = candidates
+        candidateModelIndex = 0
         forceFallbackLiveModel = forceFallback
+        _liveDiagnostics.value = _liveDiagnostics.value.copy(
+            primaryModel = candidates.first(),
+            backupModel = backup,
+            activeModel = if (forceFallback) backup else candidates.first()
+        )
         if (!forceFallback) {
             fallbackEngagedForSession = false
             fallbackTriedMinimalConfig = false
@@ -607,6 +726,9 @@ class RaniLiveStreamManager(
         fallbackTriedMinimalConfig = false
         fallbackNoticeEmittedForSession = false
         useMinimalLiveConfig = false
+        useBareAudioOnlyConfig = false
+        candidateModelIndex = if (forceFallbackLiveModel && candidateLiveModels.size > 1) 1 else 0
+        discoveryAttemptedForSession = false
         _fallbackNotice.value = null
         _lastError.value = null
         _lastCloseDiagnostic.value = null
@@ -829,30 +951,37 @@ class RaniLiveStreamManager(
         }
     }
 
-    private fun tryEngageLegacyFallbackOnError(e: Exception, quota: QuotaRetryInfo): Boolean {
-        if (fallbackEngagedForSession || forceFallbackLiveModel) return false
-        val currentActive = _activeModelName.value
-        val legacyTarget = if (liveTranslateEnabled) {
-            fallbackLiveModelOverride.ifBlank { networkConfig.liveTranslateFallbackModel }
-        } else {
-            fallbackLiveModelOverride.ifBlank { networkConfig.fallbackLiveModel }
-        }
-        if (legacyTarget.equals(currentActive, ignoreCase = true)) return false
-        val shouldSwitch = networkConfig.isModelUnavailableOrQuotaError(
-            errorMessage = e.localizedMessage ?: e.message,
-            isQuotaError = quota.isQuotaError
-        )
-        if (!shouldSwitch) return false
+    private fun currentBackupModel(): String {
+        val diag = _liveDiagnostics.value
+        val active = _activeModelName.value
+        return candidateLiveModels.firstOrNull { !it.equals(active, ignoreCase = true) }
+            ?: diag.backupModel.takeIf { it.isNotBlank() && !it.equals(active, ignoreCase = true) }
+            ?: LiveNetworkConfig.SECONDARY_LIVE_AUDIO_MODEL
+    }
 
-        fallbackEngagedForSession = true
+    private fun tryAdvanceToNextCandidateModel(currentActive: String, reason: String): Boolean {
+        if (forceFallbackLiveModel) return false
+        val nextIdx = candidateModelIndex + 1
+        if (nextIdx >= candidateLiveModels.size) return false
+        val nextModel = candidateLiveModels[nextIdx]
+        if (nextModel.equals(currentActive, ignoreCase = true)) {
+            if (nextIdx + 1 >= candidateLiveModels.size) return false
+            candidateModelIndex = nextIdx + 1
+        } else {
+            candidateModelIndex = nextIdx
+        }
+        val target = candidateLiveModels[candidateModelIndex]
+        fallbackEngagedForSession = candidateModelIndex > 0
         useMinimalLiveConfig = false
+        useBareAudioOnlyConfig = false
         fallbackTriedMinimalConfig = false
         sessionResumptionHandle = null
-        val notice = "Switched to backup live audio model ($legacyTarget), sir — $currentActive was unavailable."
+        val notice = "Switched to backup live audio model ($target), sir — $currentActive closed ($reason)."
         _fallbackNotice.value = notice
         _lastError.value = notice
-        networkMonitor.recordSessionEvent("FALLBACK", "$currentActive -> $legacyTarget")
-        Log.w(TAG, "Engaging fallback live model: $currentActive -> $legacyTarget")
+        _liveDiagnostics.value = _liveDiagnostics.value.copy(activeModel = target)
+        networkMonitor.recordSessionEvent("FALLBACK", "$currentActive -> $target ($reason)")
+        Log.w(TAG, "Advancing live model candidate [$candidateModelIndex/${candidateLiveModels.size}]: $currentActive -> $target ($reason)")
         if (!fallbackNoticeEmittedForSession) {
             fallbackNoticeEmittedForSession = true
             onModelFallbackNotice(notice)
@@ -860,28 +989,20 @@ class RaniLiveStreamManager(
         return true
     }
 
+    private fun tryEngageLegacyFallbackOnError(e: Exception, quota: QuotaRetryInfo): Boolean {
+        if (forceFallbackLiveModel) return false
+        val currentActive = _activeModelName.value
+        val shouldSwitch = networkConfig.isModelUnavailableOrQuotaError(
+            errorMessage = e.localizedMessage ?: e.message,
+            isQuotaError = quota.isQuotaError
+        )
+        if (!shouldSwitch) return false
+        val reason = e.localizedMessage?.take(80) ?: e.javaClass.simpleName
+        return tryAdvanceToNextCandidateModel(currentActive, reason)
+    }
+
     private fun tryEngageFallbackForCloseReason(currentActive: String, reason: String): Boolean {
-        if (fallbackEngagedForSession || forceFallbackLiveModel) return false
-        val legacyTarget = if (liveTranslateEnabled) {
-            fallbackLiveModelOverride.ifBlank { networkConfig.liveTranslateFallbackModel }
-        } else {
-            fallbackLiveModelOverride.ifBlank { networkConfig.fallbackLiveModel }
-        }
-        if (legacyTarget.equals(currentActive, ignoreCase = true)) return false
-        fallbackEngagedForSession = true
-        useMinimalLiveConfig = false
-        fallbackTriedMinimalConfig = false
-        sessionResumptionHandle = null
-        val notice = "Switched to backup live audio model ($legacyTarget), sir — $currentActive closed ($reason)."
-        _fallbackNotice.value = notice
-        _lastError.value = notice
-        networkMonitor.recordSessionEvent("FALLBACK", "$currentActive -> $legacyTarget ($reason)")
-        Log.w(TAG, "Engaging fallback live model after close: $currentActive -> $legacyTarget ($reason)")
-        if (!fallbackNoticeEmittedForSession) {
-            fallbackNoticeEmittedForSession = true
-            onModelFallbackNotice(notice)
-        }
-        return true
+        return tryAdvanceToNextCandidateModel(currentActive, reason)
     }
 
     private fun failLiveStreamFatal(rawError: String, stage: String) {
@@ -957,16 +1078,29 @@ class RaniLiveStreamManager(
 
                 if (!desiredActive || !isActive || myGen != sessionGeneration) break
 
-                val useFallback = forceFallbackLiveModel ||
-                    fallbackEngagedForSession ||
-                    (attempt >= networkConfig.maxConsecutiveRetriesBeforeFallback && attempt % 2 == 1)
-                val modelName = networkConfig.resolveSessionModel(
-                    primaryOverride = primaryLiveModelOverride,
-                    fallbackOverride = fallbackLiveModelOverride,
-                    liveTranslateActive = liveTranslateEnabled,
-                    useFallback = useFallback
-                )
+                // Dynamically discover live audio models from Google once per call start
+                if (!discoveryAttemptedForSession) {
+                    discoveryAttemptedForSession = true
+                    val disc = runCatching { refreshLiveModelsCatalog(forceUserSelection = false) }.getOrNull()
+                    if (disc != null) {
+                        candidateLiveModels = disc.candidates
+                        candidateModelIndex = if (forceFallbackLiveModel && disc.candidates.size > 1) 1 else 0
+                    }
+                }
+
+                val modelName = if (candidateLiveModels.isNotEmpty()) {
+                    val idx = candidateModelIndex.coerceIn(0, candidateLiveModels.lastIndex)
+                    candidateLiveModels[idx]
+                } else {
+                    networkConfig.resolveSessionModel(
+                        primaryOverride = primaryLiveModelOverride,
+                        fallbackOverride = fallbackLiveModelOverride,
+                        liveTranslateActive = liveTranslateEnabled,
+                        useFallback = forceFallbackLiveModel || fallbackEngagedForSession
+                    )
+                }
                 _activeModelName.value = modelName
+                _liveDiagnostics.value = _liveDiagnostics.value.copy(activeModel = modelName)
                 sessionConnectStartedMs = System.currentTimeMillis()
                 _connectionState.value = if (attempt == 0) {
                     LiveStreamState.CONNECTING
@@ -994,8 +1128,13 @@ class RaniLiveStreamManager(
                     // Firebase App Check preflight intentionally disabled — open Live WebSocket directly.
 
                     val minimalMode = useMinimalLiveConfig
-                    val model = createLiveModel(modelName, minimalAudioOnly = minimalMode)
-                    val resumptionCfg = if (!minimalMode && networkConfig.enableSessionResumption && !sessionResumptionHandle.isNullOrBlank()) {
+                    val bareMode = useBareAudioOnlyConfig
+                    val model = createLiveModel(
+                        modelName = modelName,
+                        minimalAudioOnly = minimalMode,
+                        bareAudioOnly = bareMode
+                    )
+                    val resumptionCfg = if (!minimalMode && !bareMode && networkConfig.enableSessionResumption && !sessionResumptionHandle.isNullOrBlank()) {
                         SessionResumptionConfig(sessionResumptionHandle!!)
                     } else {
                         null
@@ -1114,33 +1253,55 @@ class RaniLiveStreamManager(
                     if (desiredActive && isActive && myGen == sessionGeneration) {
                         if (sessionDurationMs < QUICK_DISCONNECT_THRESHOLD_MS) {
                             quickDisconnectCount += 1
-                            if (!useMinimalLiveConfig) {
-                                sessionResumptionHandle = null
-                                useMinimalLiveConfig = true
-                                if (fallbackEngagedForSession) fallbackTriedMinimalConfig = true
-                                _lastError.value = "Server closed quickly (${sessionDurationMs}ms); retrying with clean audio-only config…"
-                                networkMonitor.recordSessionEvent("SIMPLIFY", "Retrying $modelName with minimal config after ${sessionDurationMs}ms close")
-                                fastFallbackReconnect = true
-                                shouldReconnect = true
-                            } else if (tryEngageFallbackForCloseReason(modelName, "closed after ${sessionDurationMs}ms")) {
-                                quickDisconnectCount = 0
-                                fastFallbackReconnect = true
-                                shouldReconnect = true
-                            } else if (quickDisconnectCount >= MAX_QUICK_DISCONNECTS) {
-                                val authDiag = collectLiveAuthDiagnostic()
-                                val diag = LiveNetworkConfig.buildLiveSessionDiagnostic(
+                            val probe = runCatching {
+                                LiveModelResolver.probeWebSocketCloseReason(appContext, modelName)
+                            }.getOrNull()
+                            recordProbeInDiagnostics(probe)
+                            if (probe != null && probe.isServicePermissionDenied) {
+                                val diag = buildEnrichedLiveDiagnostic(
                                     modelName = modelName,
                                     attempt = attempt,
                                     minimalMode = minimalMode,
                                     elapsedMs = sessionDurationMs,
                                     outgoingAudioChunks = outChunks,
                                     incomingAudioChunks = inChunks,
-                                    rawError = "Channel was closed by the server immediately after connect | $authDiag"
+                                    rawError = "Channel was closed by the server (${probe.formatShort()})",
+                                    probe = probe
+                                )
+                                failLiveStreamFatal(diag, "SERVICE_PERMISSION_DENIED")
+                                break
+                            } else if (!useMinimalLiveConfig) {
+                                sessionResumptionHandle = null
+                                useMinimalLiveConfig = true
+                                if (fallbackEngagedForSession) fallbackTriedMinimalConfig = true
+                                _lastError.value = "Server closed quickly (${probe?.formatShort() ?: "${sessionDurationMs}ms"}); retrying with clean audio-only config…"
+                                networkMonitor.recordSessionEvent("SIMPLIFY", "Retrying $modelName minimal config (${probe?.formatShort() ?: "${sessionDurationMs}ms"})")
+                                fastFallbackReconnect = true
+                                shouldReconnect = true
+                            } else if (!useBareAudioOnlyConfig && (probe?.closeCode == 1007 || probe?.closeReason?.contains("invalid", true) == true)) {
+                                useBareAudioOnlyConfig = true
+                                _lastError.value = "Setup rejected (${probe?.formatShort()}); retrying bare AUDIO-only setup on $modelName…"
+                                fastFallbackReconnect = true
+                                shouldReconnect = true
+                            } else if (tryEngageFallbackForCloseReason(modelName, probe?.formatShort() ?: "closed after ${sessionDurationMs}ms")) {
+                                quickDisconnectCount = 0
+                                fastFallbackReconnect = true
+                                shouldReconnect = true
+                            } else if (quickDisconnectCount >= MAX_QUICK_DISCONNECTS) {
+                                val diag = buildEnrichedLiveDiagnostic(
+                                    modelName = modelName,
+                                    attempt = attempt,
+                                    minimalMode = minimalMode,
+                                    elapsedMs = sessionDurationMs,
+                                    outgoingAudioChunks = outChunks,
+                                    incomingAudioChunks = inChunks,
+                                    rawError = "Channel was closed by the server immediately after connect${probe?.let { " (${it.formatShort()})" }.orEmpty()}",
+                                    probe = probe
                                 )
                                 failLiveStreamFatal(diag, "SESSION_CLOSED_IMMEDIATELY")
                                 break
                             } else {
-                                _lastError.value = "Live session closed quickly (${sessionDurationMs}ms). Retrying…"
+                                _lastError.value = "Live session closed quickly (${probe?.formatShort() ?: "${sessionDurationMs}ms"}). Retrying…"
                                 shouldReconnect = true
                             }
                         } else {
@@ -1196,28 +1357,34 @@ class RaniLiveStreamManager(
                         }
                     }
                     val isClosedChannel = LiveNetworkConfig.isServerClosedChannelError(rawMsg)
-                    val authDiag = if (isClosedChannel && outChunks == 0L && inChunks == 0L) {
-                        collectLiveAuthDiagnostic()
+                    val probe = if (isClosedChannel && outChunks == 0L && inChunks == 0L) {
+                        runCatching { LiveModelResolver.probeWebSocketCloseReason(appContext, modelName) }.getOrNull()
                     } else {
                         null
                     }
-                    val enrichedRawMsg = if (!authDiag.isNullOrBlank()) "$rawMsg | $authDiag" else rawMsg
-                    val diagnostic = LiveNetworkConfig.buildLiveSessionDiagnostic(
+                    recordProbeInDiagnostics(probe)
+                    val enrichedBase = if (probe != null) "$rawMsg | ${probe.formatShort()}" else rawMsg
+                    val diagnostic = buildEnrichedLiveDiagnostic(
                         modelName = modelName,
                         attempt = attempt,
                         minimalMode = minimalMode,
                         elapsedMs = elapsedMs,
                         outgoingAudioChunks = outChunks,
                         incomingAudioChunks = inChunks,
-                        rawError = enrichedRawMsg
+                        rawError = enrichedBase,
+                        probe = probe
                     )
                     _lastCloseDiagnostic.value = diagnostic
                     Log.e(TAG, "Live stream session error: $diagnostic", e)
                     networkMonitor.recordSessionEvent("SESSION_ERROR", diagnostic.take(240))
 
                     val quota = QuotaErrorParser.parse(e)
+                    val hasMoreCandidates = candidateModelIndex + 1 < candidateLiveModels.size && !forceFallbackLiveModel
                     if (quota.isQuotaError) {
                         handleQuotaInterruption(quota)
+                        break
+                    } else if (probe != null && probe.isServicePermissionDenied) {
+                        failLiveStreamFatal(diagnostic, "SERVICE_PERMISSION_DENIED")
                         break
                     } else if (!useMinimalLiveConfig && (
                             isClosedChannel ||
@@ -1238,33 +1405,31 @@ class RaniLiveStreamManager(
                         _lastError.value = "Retrying $modelName with clean audio-only Live config…"
                         fastFallbackReconnect = true
                         shouldReconnect = desiredActive && myGen == sessionGeneration
-                    } else if (!useFallback && (isClosedChannel || tryEngageLegacyFallbackOnError(e, quota))) {
-                        if (isClosedChannel && !fallbackEngagedForSession) {
-                            val switched = tryEngageFallbackForCloseReason(modelName, rawMsg.take(80))
-                            if (!switched) {
-                                _lastError.value = diagnostic
-                            }
+                    } else if (!useBareAudioOnlyConfig && (probe?.closeCode == 1007 || rawMsg.contains("1007") || rawMsg.contains("voice", true) || rawMsg.contains("system", true))) {
+                        useBareAudioOnlyConfig = true
+                        _lastError.value = "Retrying $modelName with bare AUDIO-only setup (no voice/systemInstruction)…"
+                        fastFallbackReconnect = true
+                        shouldReconnect = desiredActive && myGen == sessionGeneration
+                    } else if (hasMoreCandidates && (isClosedChannel || tryEngageLegacyFallbackOnError(e, quota))) {
+                        if (isClosedChannel) {
+                            val switched = tryEngageFallbackForCloseReason(modelName, probe?.formatShort() ?: rawMsg.take(80))
+                            if (!switched) _lastError.value = diagnostic
                             fastFallbackReconnect = switched
                         } else {
                             fastFallbackReconnect = true
                         }
                         shouldReconnect = desiredActive && myGen == sessionGeneration
-                    } else if (LiveNetworkConfig.isNonTransientLiveFatalError(rawMsg)) {
+                    } else if (LiveNetworkConfig.isNonTransientLiveFatalError(rawMsg) || probe?.closeCode == 1008 || probe?.closeCode == 1007) {
                         failLiveStreamFatal(diagnostic, "CONNECT_FATAL")
                         break
                     } else if (attempt >= MAX_TRANSIENT_RECONNECT_ATTEMPTS) {
-                        val finalDiag = if (authDiag == null) {
-                            "$diagnostic | ${collectLiveAuthDiagnostic()}"
-                        } else {
-                            diagnostic
-                        }
                         failLiveStreamFatal(
-                            "Live call stopped after ${attempt + 1} attempts: $finalDiag",
+                            "Live call stopped after ${attempt + 1} attempts: $diagnostic",
                             "RECONNECT_EXHAUSTED"
                         )
                         break
                     } else {
-                        _lastError.value = "$enrichedRawMsg (retrying ${attempt + 1}/$MAX_TRANSIENT_RECONNECT_ATTEMPTS on $modelName…)"
+                        _lastError.value = "$enrichedBase (retrying ${attempt + 1}/$MAX_TRANSIENT_RECONNECT_ATTEMPTS on $modelName…)"
                         shouldReconnect = desiredActive && myGen == sessionGeneration
                     }
                 } finally {
@@ -1310,11 +1475,72 @@ class RaniLiveStreamManager(
         return "firebaseProject=$projectId, appCheckMode=DISABLED, auth=$authState, $initSummary"
     }
 
+    private fun recordProbeInDiagnostics(probe: LiveWebSocketCloseProbe?) {
+        if (probe == null) return
+        _liveDiagnostics.value = _liveDiagnostics.value.copy(
+            lastCloseCode = probe.closeCode,
+            lastCloseReason = probe.closeReason,
+            lastProbeSummary = probe.formatShort(),
+            lastCheckedAtMs = System.currentTimeMillis()
+        )
+        if (probe.closeCode != null || probe.closeReason.isNotBlank()) {
+            onLiveCloseCaptured(probe.closeCode, probe.closeReason)
+        }
+    }
+
+    private suspend fun buildEnrichedLiveDiagnostic(
+        modelName: String,
+        attempt: Int,
+        minimalMode: Boolean,
+        elapsedMs: Long,
+        outgoingAudioChunks: Long,
+        incomingAudioChunks: Long,
+        rawError: String,
+        probe: LiveWebSocketCloseProbe?
+    ): String {
+        val authDiag = collectLiveAuthDiagnostic()
+        val diag = _liveDiagnostics.value
+        val base = LiveNetworkConfig.buildLiveSessionDiagnostic(
+            modelName = modelName,
+            attempt = attempt,
+            minimalMode = minimalMode,
+            elapsedMs = elapsedMs,
+            outgoingAudioChunks = outgoingAudioChunks,
+            incomingAudioChunks = incomingAudioChunks,
+            rawError = "$rawError | $authDiag"
+        )
+        return buildString {
+            append(base)
+            append(" | primary=").append(diag.primaryModel)
+            append(" | backup=").append(diag.backupModel)
+            append(" | lastWorking=").append(diag.lastWorkingModel.ifBlank { "none" })
+            append(" | keySource=").append(diag.apiKeySource)
+            append(" | setup=").append("modality=AUDIO,voice=").append(if (useBareAudioOnlyConfig) "default" else "Aoede")
+            if (probe != null) {
+                append(" | wsCloseCode=").append(probe.closeCode ?: "none")
+                append(" | wsCloseReason=").append(probe.closeReason.ifBlank { "none" })
+                if (probe.isServicePermissionDenied) {
+                    append(" | CAUSE=API_KEY_OR_SERVICE_PERMISSION_DENIED: Enable 'Firebase AI Logic API' (firebasevertexai.googleapis.com) & allow it in Google Cloud API key restrictions for project ").append(diag.firebaseProject).append(".")
+                }
+            }
+            append(" | discovery=").append(diag.discoveryStatus)
+        }
+    }
+
     private fun createLiveModel(
         modelName: String,
-        minimalAudioOnly: Boolean = false
+        minimalAudioOnly: Boolean = false,
+        bareAudioOnly: Boolean = false
     ): LiveGenerativeModel {
         val safeModelName = LiveNetworkConfig.coerceLiveAudioModel(modelName)
+        if (bareAudioOnly) {
+            return Firebase.ai.liveModel(
+                modelName = safeModelName,
+                generationConfig = liveGenerationConfig {
+                    responseModality = ResponseModality.AUDIO
+                }
+            )
+        }
         val preferred = currentLanguage
         if (minimalAudioOnly) {
             val minimalPrompt = buildString {
@@ -2035,6 +2261,15 @@ class RaniLiveStreamManager(
             _connectionState.value = LiveStreamState.CONNECTED_STREAMING
         }
         val model = _activeModelName.value
+        rememberedWorkingLiveModel = model
+        _liveDiagnostics.value = _liveDiagnostics.value.copy(
+            activeModel = model,
+            lastWorkingModel = model,
+            lastCloseCode = null,
+            lastCloseReason = "",
+            lastProbeSummary = "Streaming verified ($source) on $model"
+        )
+        onWorkingModelVerified(model)
         Log.i(TAG, "Live audio streaming VERIFIED via $source on model=$model")
         networkMonitor.recordSessionEvent("STREAMING", "Audio streaming verified ($source) on $model")
     }

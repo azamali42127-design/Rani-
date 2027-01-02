@@ -139,6 +139,14 @@ class RaniRepository(
         targetLanguage: String? = null,
         sourceLanguage: String? = null
     ) = preferences.setLiveTranslate(enabled, targetLanguage, sourceLanguage)
+    suspend fun setConfiguredLiveModels(primaryModel: String, backupModel: String) =
+        preferences.setConfiguredLiveModels(primaryModel, backupModel)
+    suspend fun recordWorkingLiveModel(modelName: String) =
+        preferences.recordWorkingLiveModel(modelName)
+    suspend fun saveLiveDiscovery(modelsCsv: String, status: String) =
+        preferences.saveLiveDiscovery(modelsCsv, status)
+    suspend fun recordLiveCloseDiagnostic(code: Int?, reason: String) =
+        preferences.recordLiveCloseDiagnostic(code, reason)
 
     suspend fun insertAutomationTask(task: AutomationTaskEntity): Long =
         db.automationTaskDao().insert(task)

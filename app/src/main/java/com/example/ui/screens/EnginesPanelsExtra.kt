@@ -622,12 +622,16 @@ fun ServerManagementPanel(
     onVerifyTokenRoute: () -> Unit = {},
     onTestServerMonitor: () -> Unit = {},
     onRunRemoteEngineTask: (String) -> Unit = {},
-    onConfirmRemoteBigAction: (Boolean) -> Unit = {}
+    onConfirmRemoteBigAction: (Boolean) -> Unit = {},
+    onSaveCustomLiveModels: (String, String) -> Unit = { _, _ -> },
+    onRefreshLiveModels: () -> Unit = {}
 ) {
     var customHost by rememberSaveable { mutableStateOf("") }
     var backendUrlInput by rememberSaveable(state.backendBaseUrl) { mutableStateOf(state.backendBaseUrl) }
     var secondaryUrlInput by rememberSaveable(state.secondaryBaseUrl) { mutableStateOf(state.secondaryBaseUrl) }
     var remotePromptInput by rememberSaveable { mutableStateOf("") }
+    var primaryLiveInput by rememberSaveable(state.activeLiveModel) { mutableStateOf(state.activeLiveModel) }
+    var backupLiveInput by rememberSaveable(state.fallbackLiveModel) { mutableStateOf(state.fallbackLiveModel) }
     var selectedTimeoutMs by rememberSaveable(state.requestTimeoutMs) { mutableStateOf(state.requestTimeoutMs) }
     var autoHealthEnabled by rememberSaveable(state.autoHealthCheckEnabled) { mutableStateOf(state.autoHealthCheckEnabled) }
 
@@ -870,14 +874,45 @@ fun ServerManagementPanel(
                 }
             }
 
-            Text("Live Voice WebSocket Model", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+            Text("Live Voice WebSocket Model (Primary / Backup)", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 availableLiveModels.forEach { m ->
                     FilterChip(
                         selected = state.activeLiveModel == m,
-                        onClick = { onSelectLiveModel(m) },
+                        onClick = {
+                            primaryLiveInput = m
+                            onSelectLiveModel(m)
+                        },
                         label = { Text(m, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
+                }
+            }
+            OutlinedTextField(
+                value = primaryLiveInput,
+                onValueChange = { primaryLiveInput = it },
+                label = { Text("Primary Live Model (editable, no update needed)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("server_primary_live_model_input")
+            )
+            OutlinedTextField(
+                value = backupLiveInput,
+                onValueChange = { backupLiveInput = it },
+                label = { Text("Backup Live Model") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("server_backup_live_model_input")
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onSaveCustomLiveModels(primaryLiveInput, backupLiveInput) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("server_save_live_models_button")
+                ) {
+                    Text("Save Models", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onRefreshLiveModels,
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("server_refresh_live_models_button")
+                ) {
+                    Text("Auto-Discover", maxLines = 1)
                 }
             }
 

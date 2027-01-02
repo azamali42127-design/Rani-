@@ -87,10 +87,11 @@ data class LiveNetworkConfig(
     }
 
     companion object {
-        // Verified directly against https://firebase.google.com/docs/ai-logic/models.md.txt
-        const val DEFAULT_LIVE_AUDIO_MODEL = "gemini-4-live"
-        const val SECONDARY_LIVE_AUDIO_MODEL = "gemini-3.8-live"
-        const val LEGACY_LIVE_AUDIO_MODEL = "gemini-3.1-flash-live-preview"
+        // Primary Live model set to gemini-3.1-flash-live-preview across all Live modes;
+        // gemini-4-live and gemini-3.8-live remain ready as automatic backups.
+        const val DEFAULT_LIVE_AUDIO_MODEL = "gemini-3.1-flash-live-preview"
+        const val SECONDARY_LIVE_AUDIO_MODEL = "gemini-4-live"
+        const val LEGACY_LIVE_AUDIO_MODEL = "gemini-3.8-live"
         const val DEFAULT_TEXT_CHAT_MODEL = "gemini-3.5-flash-lite"
 
         val VERIFIED_LIVE_AUDIO_MODELS: List<String> = listOf(
@@ -136,7 +137,7 @@ data class LiveNetworkConfig(
                 "401" in lower || "unauthenticated" in lower || "api_key_invalid" in lower ->
                     "Authentication rejected by Firebase/Gemini API. Verify google-services.json & project setup."
                 "404" in lower || "not found" in lower || "unknown model" in lower ->
-                    "Model '$modelName' is unavailable on this backend; fallback to gemini-3.8-live is required."
+                    "Model '$modelName' is unavailable on this backend; fallback to $SECONDARY_LIVE_AUDIO_MODEL is required."
                 "channel was closed" in lower || "closed by the server" in lower ->
                     "Server closed the WebSocket channel (common causes: App Check enforcement, AI Logic disabled on Firebase project, unsupported model/config, or proxy/network drop)."
                 "timeout" in lower || "timed out" in lower ->

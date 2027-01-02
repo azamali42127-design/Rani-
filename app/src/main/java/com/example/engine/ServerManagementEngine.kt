@@ -39,11 +39,56 @@ class ServerManagementEngine(
         "gemini-3.8-flash"
     )
 
-    val availableLiveModels = listOf(
+    @Volatile
+    var availableLiveModels: List<String> = listOf(
+        "gemini-3.1-flash-live-preview",
         "gemini-4-live",
-        "gemini-3.8-live",
-        "gemini-3.1-flash-live-preview"
+        "gemini-3.8-live"
     )
+        private set
+
+    fun applyDiscoveredLiveModels(models: List<String>, primary: String? = null, backup: String? = null) {
+        val merged = (models + listOfNotNull(primary, backup) + com.example.network.LiveNetworkConfig.VERIFIED_LIVE_AUDIO_MODELS)
+            .map { com.example.network.LiveNetworkConfig.sanitizeModelId(it) }
+            .filter { it.isNotBlank() && com.example.network.LiveNetworkConfig.isAudioCapableLiveModel(it) }
+            .distinct()
+        if (merged.isNotEmpty()) {
+            availableLiveModels = merged
+        }
+        val current = _state.value
+        _state.value = current.copy(
+            activeLiveModel = primary?.takeIf { it.isNotBlank() } ?: current.activeLiveModel,
+            fallbackLiveModel = backup?.takeIf { it.isNotBlank() } ?: current.fallbackLiveModel
+        )
+    }
+
+    fun selectBackupLiveModel(modelName: String) {
+        val clean = com.example.network.LiveNetworkConfig.sanitizeModelId(modelName)
+        val safeBackup = com.example.network.LiveNetworkConfig.coerceLiveAudioModel(
+            clean,
+            com.example.network.LiveNetworkConfig.SECONDARY_LIVE_AUDIO_MODEL
+        )
+        val current = _state.value
+        val updated = current.copy(
+            fallbackLiveModel = safeBackup,
+            lastActionNote = "Backup Live Voice model set to $safeBackup"
+        )
+        _state.value = updated
+        liveStreamManager.updateLiveModelRouting(updated.activeLiveModel, updated.fallbackLiveModel, updated.forceFallbackMode)
+    }
+
+    fun refreshLiveModelsFromGoogle(onDone: (String) -> Unit = {}) {
+        scope.launch {
+            val result = liveStreamManager.refreshLiveModelsCatalog(forceUserSelection = false)
+            applyDiscoveredLiveModels(result.candidates, result.primaryModel, result.backupModel)
+            _state.value = _state.value.copy(
+                activeLiveModel = result.primaryModel,
+                fallbackLiveModel = result.backupModel,
+                lastActionNote = result.statusMessage
+            )
+            onDone(result.statusMessage)
+        }
+    }
 
     private val defaultTargets = listOf(
         Triple("Gemini AI API", "generativelanguage.googleapis.com", 443),

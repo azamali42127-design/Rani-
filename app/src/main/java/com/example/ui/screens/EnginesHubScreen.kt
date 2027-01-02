@@ -213,6 +213,8 @@ fun EnginesHubScreen(
     onTestServerMonitor: () -> Unit = {},
     onRunRemoteEngineTask: (String) -> Unit = {},
     onConfirmRemoteBigAction: (Boolean) -> Unit = {},
+    onSaveCustomLiveModels: (String, String) -> Unit = { _, _ -> },
+    onRefreshLiveModels: () -> Unit = {},
     onToggleAutoRecovery: (Boolean) -> Unit,
     onRunSelfRecoveryNow: () -> Unit,
     agentManagerState: AgentManagerState,
@@ -497,7 +499,9 @@ fun EnginesHubScreen(
                 onVerifyTokenRoute = onVerifyServerTokenRoute,
                 onTestServerMonitor = onTestServerMonitor,
                 onRunRemoteEngineTask = onRunRemoteEngineTask,
-                onConfirmRemoteBigAction = onConfirmRemoteBigAction
+                onConfirmRemoteBigAction = onConfirmRemoteBigAction,
+                onSaveCustomLiveModels = onSaveCustomLiveModels,
+                onRefreshLiveModels = onRefreshLiveModels
             )
             9 -> SelfRecoveryPanel(
                 state = selfRecoveryState,
