@@ -309,5 +309,48 @@ class RailwayMasterIntegrationTest {
         assertEquals(IntegrationVerdict.PASS, byIdx[10]?.verdict)
         assertEquals(1, ui.remoteLtmCount)
     }
+
+    @Test
+    fun firebaseAuthExchangeParsesSessionTokenAndRejectsBlankOrHttp() = runBlocking {
+        val blank = RaniFlyBackendClient.exchangeFirebaseIdToken(
+            baseUrl = RaniFlyBackendClient.DEFAULT_BACKEND_BASE_URL,
+            firebaseIdToken = "   "
+        )
+        assertTrue(blank is RaniFlyBackendClient.BackendApiResult.Failure)
+
+        val httpBlocked = RaniFlyBackendClient.exchangeFirebaseIdToken(
+            baseUrl = "http://muhammad-azam-production.up.railway.app",
+            firebaseIdToken = "dummy_token"
+        )
+        assertTrue(httpBlocked is RaniFlyBackendClient.BackendApiResult.Failure)
+
+        val parsed = RaniFlyBackendClient.parseAuthTokenResponse(
+            JSONObject("""{"sessionToken":"sess_abc123","user":{"id":"u1","email":"azamali42127@gmail.com","name":"Azam Sir"}}"""),
+            fallbackIdentifier = "azamali42127@gmail.com",
+            fallbackProvider = "firebase_google"
+        )
+        assertNotNull(parsed)
+        assertEquals("sess_abc123", parsed?.jwtToken)
+        assertEquals("u1", parsed?.uid)
+        assertEquals("azamali42127@gmail.com", parsed?.identifier)
+
+        val parsedSnake = RaniFlyBackendClient.parseAuthTokenResponse(
+            JSONObject("""{"data":{"session_token":"sess_xyz789"}}"""),
+            fallbackIdentifier = "azamali42127@gmail.com",
+            fallbackProvider = "firebase_google"
+        )
+        assertEquals("sess_xyz789", parsedSnake?.jwtToken)
+
+        assertEquals("secret-quest-jv85f", com.example.auth.RaniAuthManager.TARGET_FIREBASE_PROJECT_ID)
+        assertEquals(
+            "https://secret-quest-jv85f.firebaseapp.com/auth",
+            com.example.auth.RaniAuthManager.resolveFirebaseActionCodeUrl("secret-quest-jv85f")
+        )
+        assertEquals(
+            "https://secret-quest-jv85f.firebaseapp.com/auth",
+            com.example.auth.RaniAuthManager.resolveFirebaseActionCodeUrl("")
+        )
+    }
 }
+
 

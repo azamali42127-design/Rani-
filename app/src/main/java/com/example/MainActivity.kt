@@ -358,6 +358,9 @@ private fun RaniAppRoot(
             onAuthCancelled = {
                 isGoogleSignInLoading = false
                 showAuthSnackbar("Google Sign-In was cancelled. Please select an account to continue.")
+            },
+            onBackendSyncWarning = { warning ->
+                showAuthSnackbar(warning)
             }
         )
     }

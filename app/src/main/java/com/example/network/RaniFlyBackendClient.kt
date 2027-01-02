@@ -57,6 +57,7 @@ object RaniFlyBackendClient {
     // Real discovered live Railway production routes (badi-rani-backend v2.0.9)
     private const val PATH_CONFIG_PUBLIC = "/api/config/public"
     private const val PATH_AUTH_LOGIN = "/api/auth/login"
+    private const val PATH_AUTH_FIREBASE = "/api/auth/firebase"
     private const val PATH_AUTH_GUEST = "/api/auth/guest"
     private const val PATH_MASTERMIND_STATUS = "/api/mastermind/status"
     private const val PATH_MASTERMIND_REGISTRY = "/api/mastermind/registry"
@@ -924,10 +925,14 @@ object RaniFlyBackendClient {
         val nested = json.optJSONObject("session") ?: json.optJSONObject("data")
         val jwt = firstNonBlank(
             json.optString("jwtToken"),
+            json.optString("sessionToken"),
+            json.optString("session_token"),
             json.optString("accessToken"),
             json.optString("access_token"),
             json.optString("token"),
             nested?.optString("jwtToken"),
+            nested?.optString("sessionToken"),
+            nested?.optString("session_token"),
             nested?.optString("accessToken"),
             nested?.optString("token")
         )
@@ -1547,6 +1552,39 @@ object RaniFlyBackendClient {
                 val parsed = parseAuthTokenResponse(resp.data, cleanEmail, "railway_email_password")
                 if (parsed == null) {
                     BackendApiResult.Failure("Backend responded without a session token.", resp.httpCode, resp.latencyMs)
+                } else {
+                    BackendApiResult.Success(parsed, resp.httpCode, resp.latencyMs)
+                }
+            }
+        }
+    }
+
+    /**
+     * Exchanges a verified Firebase ID token with Big Rani's Railway backend
+     * (`POST /api/auth/firebase`) and returns the backend-issued session token.
+     * Never logs or leaks the raw Firebase ID token in error messages.
+     */
+    suspend fun exchangeFirebaseIdToken(
+        baseUrl: String = DEFAULT_BACKEND_BASE_URL,
+        firebaseIdToken: String,
+        fallbackIdentifier: String = "",
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): BackendApiResult<BackendAuthTokenResponse> {
+        val cleanIdToken = firebaseIdToken.trim()
+        if (cleanIdToken.isBlank()) {
+            return BackendApiResult.Failure("Firebase ID token is empty.")
+        }
+        val payload = JSONObject().put("idToken", cleanIdToken)
+        return when (val resp = executeJsonRequest("POST", baseUrl, PATH_AUTH_FIREBASE, payload, null, timeoutMs)) {
+            is BackendApiResult.Failure -> resp
+            is BackendApiResult.Success -> {
+                val parsed = parseAuthTokenResponse(resp.data, fallbackIdentifier, "firebase_google")
+                if (parsed == null) {
+                    BackendApiResult.Failure(
+                        "Backend /api/auth/firebase responded without a session token.",
+                        resp.httpCode,
+                        resp.latencyMs
+                    )
                 } else {
                     BackendApiResult.Success(parsed, resp.httpCode, resp.latencyMs)
                 }

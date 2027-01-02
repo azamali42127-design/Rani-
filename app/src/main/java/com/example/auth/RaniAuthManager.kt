@@ -71,7 +71,38 @@ fun FirebaseUser.toUserProfile(): AuthUserProfile {
     )
 }
 
+sealed interface FirebaseBackendExchangeResult {
+    data class Exchanged(val session: SsoSessionState) : FirebaseBackendExchangeResult
+    data class BackendUnavailable(val httpCode: Int, val message: String) : FirebaseBackendExchangeResult
+}
+
 object RaniAuthManager {
+    const val TARGET_FIREBASE_PROJECT_ID = "secret-quest-jv85f"
+
+    fun getConfiguredFirebaseProjectId(context: Context): String = try {
+        context.getString(R.string.project_id).trim()
+    } catch (_: Exception) {
+        ""
+    }
+
+    internal fun resolveFirebaseActionCodeUrl(projectId: String): String {
+        val safeId = projectId.trim().ifBlank { TARGET_FIREBASE_PROJECT_ID }
+        return "https://$safeId.firebaseapp.com/auth"
+    }
+
+    private fun buildExchangeWarning(httpCode: Int, rawMessage: String, configuredProjectId: String): String {
+        val safeMsg = RaniFlyBackendClient.redactSensitiveTokens(rawMessage).take(140)
+        val projectNote = if (configuredProjectId.isNotBlank() && configuredProjectId != TARGET_FIREBASE_PROJECT_ID) {
+            " (APK google-services.json uses $configuredProjectId instead of $TARGET_FIREBASE_PROJECT_ID)"
+        } else {
+            ""
+        }
+        return when (httpCode) {
+            404 -> "Google signed in via Firebase, but Railway /api/auth/firebase returned HTTP 404 (route not deployed yet)$projectNote."
+            401 -> "Google signed in via Firebase, but Railway /api/auth/firebase rejected the token (HTTP 401)$projectNote."
+            else -> "Google signed in via Firebase, but Railway session exchange failed (HTTP $httpCode: $safeMsg)$projectNote."
+        }
+    }
 
     fun observeAuthUser(auth: FirebaseAuth = Firebase.auth): Flow<AuthUserProfile?> = callbackFlow {
         val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -251,6 +282,67 @@ object RaniAuthManager {
         }
     }
 
+    /**
+     * Authenticates with Big Rani's Railway backend (`POST /api/auth/login`) using email & password,
+     * and securely persists the returned session token in Android Keystore storage.
+     */
+    fun signInWithBackendEmailPassword(
+        context: Context,
+        email: String,
+        password: String,
+        scope: CoroutineScope,
+        onAuthSuccess: (AuthUserProfile) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (!AuthInputValidator.isValidEmail(cleanEmail)) {
+            onError("Please enter a valid email address.")
+            return
+        }
+        if (password.isBlank()) {
+            onError("Please enter your password.")
+            return
+        }
+        val baseUrl = getBackendBaseUrl(context)
+        scope.launch {
+            when (val res = RaniFlyBackendClient.loginWithEmailPassword(
+                baseUrl = baseUrl,
+                email = cleanEmail,
+                password = password
+            )) {
+                is RaniFlyBackendClient.BackendApiResult.Success -> {
+                    val tokenData = res.data
+                    val session = SsoSessionState(
+                        uid = tokenData.uid,
+                        identifier = tokenData.identifier.ifBlank { cleanEmail },
+                        displayName = tokenData.displayName.ifBlank { cleanEmail.substringBefore("@") },
+                        providerLabel = "Email Password",
+                        jwtToken = tokenData.jwtToken,
+                        refreshToken = tokenData.refreshToken,
+                        verifiedAtMs = System.currentTimeMillis(),
+                        isOnboardingComplete = true,
+                        skipExtraScreens = true,
+                        syncedFromCompanion = false
+                    )
+                    RaniSsoSessionStore.saveVerifiedSession(context, session)
+                    RaniSsoSessionStore.pushToCompanionApps(context, session)
+                    onAuthSuccess(
+                        AuthUserProfile(
+                            uid = session.uid,
+                            displayName = session.displayName,
+                            email = session.identifier.takeIf { it.contains("@") } ?: cleanEmail,
+                            phoneNumber = null,
+                            providerLabel = session.providerLabel
+                        )
+                    )
+                }
+                is RaniFlyBackendClient.BackendApiResult.Failure -> {
+                    onError(RaniFlyBackendClient.redactSensitiveTokens(res.message))
+                }
+            }
+        }
+    }
+
     suspend fun verifyOrRefreshBackendSession(
         context: Context,
         timeoutMs: Int = RaniFlyBackendClient.DEFAULT_TIMEOUT_MS
@@ -320,33 +412,56 @@ object RaniAuthManager {
         context: Context,
         firebaseUser: FirebaseUser,
         providerOverride: String? = null
-    ): SsoSessionState {
+    ): FirebaseBackendExchangeResult {
         val profile = firebaseUser.toUserProfile()
         val idToken = runCatching {
             firebaseUser.getIdToken(false).await()?.token
-        }.getOrNull().orEmpty().ifBlank { "firebase_uid_${firebaseUser.uid}" }
+                ?.takeIf { it.isNotBlank() }
+                ?: firebaseUser.getIdToken(true).await()?.token
+        }.getOrNull().orEmpty()
 
-        val refreshToken = "refresh_${firebaseUser.uid}_${System.currentTimeMillis()}"
+        val configuredProjectId = getConfiguredFirebaseProjectId(context)
+        if (idToken.isBlank()) {
+            return FirebaseBackendExchangeResult.BackendUnavailable(
+                httpCode = 0,
+                message = buildExchangeWarning(0, "Unable to retrieve Firebase ID token.", configuredProjectId)
+            )
+        }
 
         val identifier = profile.phoneNumber?.takeIf { it.isNotBlank() }
             ?: profile.email?.takeIf { it.isNotBlank() }
             ?: profile.uid
 
-        val session = SsoSessionState(
-            uid = profile.uid,
-            identifier = identifier,
-            displayName = profile.displayName,
-            providerLabel = providerOverride ?: profile.providerLabel,
-            jwtToken = idToken,
-            refreshToken = refreshToken,
-            verifiedAtMs = System.currentTimeMillis(),
-            isOnboardingComplete = true,
-            skipExtraScreens = true,
-            syncedFromCompanion = false
-        )
-        RaniSsoSessionStore.saveVerifiedSession(context, session)
-        RaniSsoSessionStore.pushToCompanionApps(context, session)
-        return session
+        val baseUrl = getBackendBaseUrl(context)
+        return when (val exchange = RaniFlyBackendClient.exchangeFirebaseIdToken(
+            baseUrl = baseUrl,
+            firebaseIdToken = idToken,
+            fallbackIdentifier = identifier
+        )) {
+            is RaniFlyBackendClient.BackendApiResult.Success -> {
+                val tokenData = exchange.data
+                val session = SsoSessionState(
+                    uid = tokenData.uid.ifBlank { profile.uid },
+                    identifier = tokenData.identifier.ifBlank { identifier },
+                    displayName = tokenData.displayName.ifBlank { profile.displayName },
+                    providerLabel = providerOverride ?: profile.providerLabel,
+                    jwtToken = tokenData.jwtToken,
+                    refreshToken = tokenData.refreshToken,
+                    verifiedAtMs = System.currentTimeMillis(),
+                    isOnboardingComplete = true,
+                    skipExtraScreens = true,
+                    syncedFromCompanion = false
+                )
+                RaniSsoSessionStore.saveVerifiedSession(context, session)
+                RaniSsoSessionStore.pushToCompanionApps(context, session)
+                FirebaseBackendExchangeResult.Exchanged(session)
+            }
+            is RaniFlyBackendClient.BackendApiResult.Failure -> {
+                val warning = buildExchangeWarning(exchange.httpCode, exchange.message, configuredProjectId)
+                Log.w(TAG, warning)
+                FirebaseBackendExchangeResult.BackendUnavailable(exchange.httpCode, warning)
+            }
+        }
     }
 
     fun attemptAutoSignIn(
@@ -424,7 +539,8 @@ object RaniAuthManager {
         scope: CoroutineScope,
         onAuthSuccess: (AuthUserProfile) -> Unit,
         onAuthError: (String) -> Unit,
-        onAuthCancelled: () -> Unit
+        onAuthCancelled: () -> Unit,
+        onBackendSyncWarning: ((String) -> Unit)? = null
     ) {
         val activity = context.findActivity() ?: run {
             onAuthError("Unable to launch Google Sign-In without an Activity context.")
@@ -453,8 +569,15 @@ object RaniAuthManager {
                     val firebaseUser = result.user
                     val user = firebaseUser?.toUserProfile()
                     if (firebaseUser != null && user != null) {
-                        persistSsoForFirebaseUser(context, firebaseUser, "Google")
-                        onAuthSuccess(user)
+                        when (val exchange = persistSsoForFirebaseUser(context, firebaseUser, "Google")) {
+                            is FirebaseBackendExchangeResult.Exchanged -> {
+                                onAuthSuccess(user)
+                            }
+                            is FirebaseBackendExchangeResult.BackendUnavailable -> {
+                                onBackendSyncWarning?.invoke(exchange.message)
+                                onAuthSuccess(user)
+                            }
+                        }
                     } else {
                         onAuthError("Google Sign-In completed without a Firebase user.")
                     }
@@ -486,7 +609,7 @@ object RaniAuthManager {
             return
         }
         val actionCodeSettings = ActionCodeSettings.newBuilder()
-            .setUrl("https://gen-lang-client-0744310516.firebaseapp.com/auth")
+            .setUrl(resolveFirebaseActionCodeUrl(getConfiguredFirebaseProjectId(context)))
             .setHandleCodeInApp(true)
             .setAndroidPackageName(context.packageName, false, null)
             .build()

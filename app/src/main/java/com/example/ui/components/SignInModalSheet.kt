@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -341,8 +342,10 @@ fun AuthOptionsDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
-    // Email link states
+    // Email login states (Railway Email/Password + Firebase Email Link)
+    var useEmailPassword by remember { mutableStateOf(true) }
     var emailInput by remember { mutableStateOf(RaniAuthManager.getPendingEmail(context)) }
+    var passwordInput by remember { mutableStateOf("") }
     var emailLinkInput by remember { mutableStateOf("") }
     var emailLinkSent by remember { mutableStateOf(false) }
 
@@ -634,6 +637,9 @@ fun AuthOptionsDialog(
                                         onAuthCancelled = {
                                             isLoading = false
                                             errorMessage = "Google Sign-In was cancelled. Please select an account to continue."
+                                        },
+                                        onBackendSyncWarning = { warning ->
+                                            onStatusMessage(warning)
                                         }
                                     )
                                 },
@@ -697,8 +703,38 @@ fun AuthOptionsDialog(
                         }
 
                         AuthDialogTab.EMAIL -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = useEmailPassword,
+                                    onClick = {
+                                        useEmailPassword = true
+                                        errorMessage = null
+                                        infoMessage = null
+                                    },
+                                    label = { Text("Email & Password") },
+                                    modifier = Modifier.testTag("dialog_email_password_mode_chip")
+                                )
+                                FilterChip(
+                                    selected = !useEmailPassword,
+                                    onClick = {
+                                        useEmailPassword = false
+                                        errorMessage = null
+                                        infoMessage = null
+                                    },
+                                    label = { Text("Email Link") },
+                                    modifier = Modifier.testTag("dialog_email_link_mode_chip")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Enter your email address to receive a passwordless sign-in link.",
+                                text = if (useEmailPassword) {
+                                    "Sign in with your Big Rani Railway email and password."
+                                } else {
+                                    "Enter your email address to receive a passwordless sign-in link."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -716,6 +752,21 @@ fun AuthOptionsDialog(
                                     .testTag("email_auth_input")
                             )
 
+                            if (useEmailPassword) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = passwordInput,
+                                    onValueChange = { passwordInput = it },
+                                    label = { Text("Password") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("email_password_input")
+                                )
+                            }
+
                             Spacer(modifier = Modifier.height(10.dp))
 
                             Button(
@@ -723,22 +774,41 @@ fun AuthOptionsDialog(
                                     isLoading = true
                                     errorMessage = null
                                     infoMessage = null
-                                    RaniAuthManager.sendEmailSignInLink(
-                                        context = context,
-                                        email = emailInput,
-                                        scope = scope,
-                                        onLinkSent = { sentTo ->
-                                            isLoading = false
-                                            emailLinkSent = true
-                                            infoMessage = "Sign-in link sent to $sentTo. Open the link in your inbox or paste it below."
-                                        },
-                                        onError = { msg ->
-                                            isLoading = false
-                                            errorMessage = msg
-                                        }
-                                    )
+                                    if (useEmailPassword) {
+                                        RaniAuthManager.signInWithBackendEmailPassword(
+                                            context = context,
+                                            email = emailInput,
+                                            password = passwordInput,
+                                            scope = scope,
+                                            onAuthSuccess = { user ->
+                                                isLoading = false
+                                                passwordInput = ""
+                                                onSignedIn(user)
+                                                onDismiss()
+                                            },
+                                            onError = { msg ->
+                                                isLoading = false
+                                                errorMessage = msg
+                                            }
+                                        )
+                                    } else {
+                                        RaniAuthManager.sendEmailSignInLink(
+                                            context = context,
+                                            email = emailInput,
+                                            scope = scope,
+                                            onLinkSent = { sentTo ->
+                                                isLoading = false
+                                                emailLinkSent = true
+                                                infoMessage = "Sign-in link sent to $sentTo. Open the link in your inbox or paste it below."
+                                            },
+                                            onError = { msg ->
+                                                isLoading = false
+                                                errorMessage = msg
+                                            }
+                                        )
+                                    }
                                 },
-                                enabled = !isLoading && emailInput.isNotBlank(),
+                                enabled = !isLoading && emailInput.isNotBlank() && (!useEmailPassword || passwordInput.isNotBlank()),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ElectricCyan,
                                     contentColor = MidnightIndigo
@@ -747,7 +817,7 @@ fun AuthOptionsDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
-                                    .testTag("send_email_link_button")
+                                    .testTag(if (useEmailPassword) "email_password_signin_button" else "send_email_link_button")
                             ) {
                                 if (isLoading) {
                                     CircularProgressIndicator(
@@ -758,7 +828,10 @@ fun AuthOptionsDialog(
                                 } else {
                                     Icon(Icons.Rounded.Email, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Send Email Sign-In Link", fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (useEmailPassword) "Sign In with Email" else "Send Email Sign-In Link",
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
 

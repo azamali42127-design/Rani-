@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.auth.AuthUserProfile
@@ -113,8 +114,10 @@ fun OtpVerificationScreen(
     var sentPhoneDisplay by remember { mutableStateOf("") }
     var otpInput by remember { mutableStateOf("") }
 
-    // Email ID verification state (Backend OTP or Firebase Email Link)
+    // Email ID verification state (Railway Email/Password, Backend OTP, or Firebase Email Link)
+    var useEmailPassword by remember { mutableStateOf(true) }
     var emailInput by remember { mutableStateOf(RaniAuthManager.getPendingEmail(context)) }
+    var passwordInput by remember { mutableStateOf("") }
     var emailOtpSent by remember { mutableStateOf(false) }
     var emailOtpInput by remember { mutableStateOf("") }
     var emailLinkSent by remember { mutableStateOf(false) }
@@ -644,8 +647,19 @@ fun OtpVerificationScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 FilterChip(
-                                    selected = useFlyBackendOtp,
+                                    selected = useEmailPassword,
                                     onClick = {
+                                        useEmailPassword = true
+                                        errorMessage = null
+                                        infoMessage = null
+                                    },
+                                    label = { Text("Email & Password") },
+                                    modifier = Modifier.testTag("otp_email_provider_password")
+                                )
+                                FilterChip(
+                                    selected = !useEmailPassword && useFlyBackendOtp,
+                                    onClick = {
+                                        useEmailPassword = false
                                         useFlyBackendOtp = true
                                         errorMessage = null
                                     },
@@ -653,8 +667,9 @@ fun OtpVerificationScreen(
                                     modifier = Modifier.testTag("otp_email_provider_backend")
                                 )
                                 FilterChip(
-                                    selected = !useFlyBackendOtp,
+                                    selected = !useEmailPassword && !useFlyBackendOtp,
                                     onClick = {
+                                        useEmailPassword = false
                                         useFlyBackendOtp = false
                                         errorMessage = null
                                     },
@@ -663,7 +678,7 @@ fun OtpVerificationScreen(
                                 )
                             }
                             Text(
-                                text = "Verify with Email ID",
+                                text = if (useEmailPassword) "Sign in with Railway Email & Password" else "Verify with Email ID",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold
@@ -679,12 +694,41 @@ fun OtpVerificationScreen(
                                     .fillMaxWidth()
                                     .testTag("otp_email_input")
                             )
+                            if (useEmailPassword) {
+                                OutlinedTextField(
+                                    value = passwordInput,
+                                    onValueChange = { passwordInput = it },
+                                    label = { Text("Password") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("otp_email_password_input")
+                                )
+                            }
                             Button(
                                 onClick = {
                                     isLoading = true
                                     errorMessage = null
                                     infoMessage = null
-                                    if (useFlyBackendOtp) {
+                                    if (useEmailPassword) {
+                                        RaniAuthManager.signInWithBackendEmailPassword(
+                                            context = context,
+                                            email = emailInput,
+                                            password = passwordInput,
+                                            scope = scope,
+                                            onAuthSuccess = { profile ->
+                                                isLoading = false
+                                                passwordInput = ""
+                                                onVerifiedNavigateHome(profile)
+                                            },
+                                            onError = { msg ->
+                                                isLoading = false
+                                                errorMessage = msg
+                                            }
+                                        )
+                                    } else if (useFlyBackendOtp) {
                                         RaniAuthManager.sendBackendOtp(
                                             context = context,
                                             identifier = emailInput,
@@ -717,7 +761,7 @@ fun OtpVerificationScreen(
                                         )
                                     }
                                 },
-                                enabled = !isLoading && emailInput.isNotBlank(),
+                                enabled = !isLoading && emailInput.isNotBlank() && (!useEmailPassword || passwordInput.isNotBlank()),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ElectricCyan,
                                     contentColor = MidnightIndigo
@@ -729,7 +773,11 @@ fun OtpVerificationScreen(
                                     .testTag("otp_send_email_button")
                             ) {
                                 Text(
-                                    text = if (useFlyBackendOtp) "Send 6-Digit Email OTP" else "Send Verification Link",
+                                    text = when {
+                                        useEmailPassword -> "Sign In with Email & Password"
+                                        useFlyBackendOtp -> "Send 6-Digit Email OTP"
+                                        else -> "Send Verification Link"
+                                    },
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -837,6 +885,9 @@ fun OtpVerificationScreen(
                                         onAuthCancelled = {
                                             isLoading = false
                                             errorMessage = "Google Sign-In was cancelled."
+                                        },
+                                        onBackendSyncWarning = { warning ->
+                                            onStatusMessage(warning)
                                         }
                                     )
                                 },
