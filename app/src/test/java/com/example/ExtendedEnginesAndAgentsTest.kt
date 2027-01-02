@@ -214,7 +214,7 @@ class ExtendedEnginesAndAgentsTest {
         assertEquals(VerifiedModuleStatus.ALWAYS_ON_MONITOR, byId["eng_server_ram_monitor"]?.status)
 
         val reportText = daily.state.value.reportText
-        assertTrue(reportText.contains("v1.28 (29)"))
+        assertTrue(reportText.contains("v1.29 (30)"))
         assertTrue(reportText.contains("1 / 3"))
         assertTrue(reportText.contains("7 approved LTM"))
         watcher.release()

@@ -29,7 +29,6 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.LiveGenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.tasks.await
 import com.google.firebase.ai.type.AudioTranscriptionConfig
@@ -101,35 +100,10 @@ internal suspend fun fetchAppCheckTokenPreflight(timeoutMs: Long = 6_000L): AppC
     val projectId = runCatching {
         FirebaseApp.getInstance().options.projectId.orEmpty()
     }.getOrDefault("unknown").ifBlank { "unknown" }
-    return try {
-        val result = withTimeoutOrNull(timeoutMs) {
-            FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
-        }
-        when {
-            result == null -> AppCheckPreflightResult(
-                ok = false,
-                detail = "appCheckToken=TIMEOUT (after ${timeoutMs}ms), firebaseProject=$projectId, $initSummary"
-            )
-            result.token.isNotBlank() -> AppCheckPreflightResult(
-                ok = true,
-                detail = "appCheckToken=OK, firebaseProject=$projectId, $initSummary"
-            )
-            else -> AppCheckPreflightResult(
-                ok = false,
-                detail = "appCheckToken=EMPTY, firebaseProject=$projectId, $initSummary"
-            )
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        val raw = (e.localizedMessage ?: e.message ?: e.javaClass.simpleName)
-            .replace(Regex("[A-Za-z0-9_-]{32,}"), "[redacted]")
-            .take(240)
-        AppCheckPreflightResult(
-            ok = false,
-            detail = "appCheckToken=ERROR($raw), firebaseProject=$projectId, $initSummary"
-        )
-    }
+    return AppCheckPreflightResult(
+        ok = true,
+        detail = "appCheckMode=DISABLED, firebaseProject=$projectId, $initSummary"
+    )
 }
 
 /**
@@ -1017,18 +991,7 @@ class RaniLiveStreamManager(
                         break
                     }
 
-                    // Preflight 2: Fetch Firebase App Check token BEFORE opening WebSocket so
-                    // attestation errors show clearly instead of "Channel was closed by the server."
-                    val preflight = appCheckTokenPreflightProvider()
-                    if (!preflight.ok) {
-                        val debugHint = AppCheckDiagnostics.debugTokenForConsole
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { " | Debug Token (add in Firebase Console -> App Check): $it" }
-                            .orEmpty()
-                        val appCheckMsg = "Firebase App Check fail hua — Live call nahi jud sakti. ${preflight.detail}$debugHint"
-                        failLiveStreamFatal(appCheckMsg, "APP_CHECK_FAILED")
-                        break
-                    }
+                    // Firebase App Check preflight intentionally disabled — open Live WebSocket directly.
 
                     val minimalMode = useMinimalLiveConfig
                     val model = createLiveModel(modelName, minimalAudioOnly = minimalMode)
@@ -1253,14 +1216,8 @@ class RaniLiveStreamManager(
                     networkMonitor.recordSessionEvent("SESSION_ERROR", diagnostic.take(240))
 
                     val quota = QuotaErrorParser.parse(e)
-                    val appCheckFailed = authDiag?.contains("appCheckToken=ERROR", ignoreCase = true) == true ||
-                        authDiag?.contains("App attestation failed", ignoreCase = true) == true
                     if (quota.isQuotaError) {
                         handleQuotaInterruption(quota)
-                        break
-                    } else if (appCheckFailed) {
-                        // Stop retrying blindly when Firebase App Check itself failed attestation on this project/build.
-                        failLiveStreamFatal(diagnostic, "APP_CHECK_FAILED")
                         break
                     } else if (!useMinimalLiveConfig && (
                             isClosedChannel ||
@@ -1347,25 +1304,10 @@ class RaniLiveStreamManager(
         val projectId = runCatching {
             FirebaseApp.getInstance().options.projectId.orEmpty()
         }.getOrDefault("unknown").ifBlank { "unknown" }
-        val appCheckState = try {
-            val result = withTimeoutOrNull(2_500L) {
-                FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
-            }
-            when {
-                result == null -> "TIMEOUT"
-                result.token.isNotBlank() -> "OK"
-                else -> "EMPTY"
-            }
-        } catch (e: Exception) {
-            val msg = (e.localizedMessage ?: e.message ?: e.javaClass.simpleName)
-                .replace(Regex("[A-Za-z0-9_-]{32,}"), "[redacted]")
-                .take(120)
-            "ERROR($msg)"
-        }
         val authState = runCatching {
             if (FirebaseAuth.getInstance().currentUser != null) "signed_in" else "signed_out"
         }.getOrDefault("unknown")
-        return "firebaseProject=$projectId, appCheckToken=$appCheckState, auth=$authState, $initSummary"
+        return "firebaseProject=$projectId, appCheckMode=DISABLED, auth=$authState, $initSummary"
     }
 
     private fun createLiveModel(

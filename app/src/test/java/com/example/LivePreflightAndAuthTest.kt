@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.auth.AppCheckDiagnostics
 import com.example.auth.AuthInputValidator
+import com.example.auth.configureAppCheck
 import com.example.data.RaniLanguage
 import com.example.engine.EngineErrorAdvisor
 import com.example.network.RaniNetworkMonitor
 import com.example.service.AppCheckPreflightResult
 import com.example.service.LiveStreamState
 import com.example.service.RaniLiveStreamManager
+import com.example.service.fetchAppCheckTokenPreflight
 import com.google.firebase.ai.type.FunctionResponsePart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -19,8 +21,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import org.robolectric.Shadows
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -68,6 +70,17 @@ class LivePreflightAndAuthTest {
     }
 
     @Test
+    fun appCheckIsCompletelyDisabledInBothInitAndPreflightHelper() = runBlocking {
+        configureAppCheck(context, null)
+        assertEquals("DISABLED", AppCheckDiagnostics.status.mode)
+        assertTrue(AppCheckDiagnostics.formatSummary().contains("appCheckMode=DISABLED"))
+
+        val preflight = fetchAppCheckTokenPreflight()
+        assertTrue(preflight.ok)
+        assertTrue(preflight.detail.contains("appCheckMode=DISABLED"))
+    }
+
+    @Test
     fun liveStreamBlocksImmediatelyWhenFirebaseUserSignedOut() = runBlocking {
         grantMicPermission()
         var capturedError = ""
@@ -87,7 +100,7 @@ class LivePreflightAndAuthTest {
             isFirebaseSignedInProvider = { false },
             appCheckTokenPreflightProvider = {
                 appCheckCalled = true
-                AppCheckPreflightResult(ok = true, detail = "appCheckToken=OK")
+                AppCheckPreflightResult(ok = false, detail = "should not be called")
             }
         )
 
@@ -108,56 +121,36 @@ class LivePreflightAndAuthTest {
     }
 
     @Test
-    fun liveStreamFailsFastWithClearAppCheckErrorInsteadOfChannelClosed() = runBlocking {
+    fun liveStreamDoesNotRunAppCheckPreflightGateWhenSignedIn() = runBlocking {
         grantMicPermission()
         enableInternet()
-        val originalToken = AppCheckDiagnostics.debugTokenForConsole
-        AppCheckDiagnostics.debugTokenForConsole = "11111111-2222-3333-4444-555555555555"
-        try {
-            var capturedError = ""
-            var capturedStage = ""
-            var attempts = 0
+        var capturedStage = ""
+        var appCheckCalled = false
 
-            val manager = RaniLiveStreamManager(
-                context = context,
-                networkMonitor = RaniNetworkMonitor(context),
-                onTurnPersisted = { _, _ -> },
-                onExecuteToolCall = { FunctionResponsePart(it.name, kotlinx.serialization.json.buildJsonObject {}) },
-                onQuotaError = {},
-                onLiveError = { raw, stage ->
-                    capturedError = raw
-                    capturedStage = stage
-                },
-                isFirebaseSignedInProvider = { true },
-                appCheckTokenPreflightProvider = {
-                    attempts += 1
-                    AppCheckPreflightResult(
-                        ok = false,
-                        detail = "appCheckToken=ERROR(Error returned from API. code: 403 body: App attestation failed.), firebaseProject=secret-quest-jv85f"
-                    )
-                }
-            )
-
-            manager.startContinuousStream()
-            var waited = 0
-            while (capturedStage.isBlank() && waited < 40) {
-                delay(50L)
-                waited++
+        val manager = RaniLiveStreamManager(
+            context = context,
+            networkMonitor = RaniNetworkMonitor(context),
+            onTurnPersisted = { _, _ -> },
+            onExecuteToolCall = { FunctionResponsePart(it.name, kotlinx.serialization.json.buildJsonObject {}) },
+            onQuotaError = {},
+            onLiveError = { _, stage ->
+                capturedStage = stage
+            },
+            isFirebaseSignedInProvider = { true },
+            appCheckTokenPreflightProvider = {
+                appCheckCalled = true
+                AppCheckPreflightResult(
+                    ok = false,
+                    detail = "appCheckToken=ERROR(403 App attestation failed)"
+                )
             }
+        )
 
-            assertEquals("APP_CHECK_FAILED", capturedStage)
-            assertEquals(1, attempts)
-            assertEquals(LiveStreamState.ERROR, manager.connectionState.value)
-            assertTrue(capturedError.contains("Firebase App Check fail hua"))
-            assertTrue(capturedError.contains("403"))
-            assertTrue(capturedError.contains("App attestation failed"))
-            assertTrue(capturedError.contains("secret-quest-jv85f"))
-            assertTrue(capturedError.contains("11111111-2222-3333-4444-555555555555"))
-            assertFalse(capturedError.contains("Channel was closed by the server"))
-            manager.release()
-        } finally {
-            AppCheckDiagnostics.debugTokenForConsole = originalToken
-        }
+        manager.startContinuousStream()
+        delay(250L)
+        assertFalse("App Check preflight must not be called when App Check is disabled", appCheckCalled)
+        assertFalse("Live stream must not abort with APP_CHECK_FAILED preflight stage", capturedStage == "APP_CHECK_FAILED")
+        manager.release()
     }
 
     @Test
