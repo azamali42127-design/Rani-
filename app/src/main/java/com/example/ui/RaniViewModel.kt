@@ -8924,8 +8924,9 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 .firstOrNull { it.role == ThreeServerRole.BIG_RANI_MAIN }
                 ?.url
                 .orEmpty()
+            val bearerToken = com.example.auth.RaniSsoSessionStore.loadSession(appContext)?.jwtToken
             val remoteStatus = if (remoteUrl.startsWith("https://")) {
-                when (val r = RaniFlyBackendClient.fetchCollectiveMemoryStatus(remoteUrl)) {
+                when (val r = RaniFlyBackendClient.fetchCollectiveMemoryStatus(remoteUrl, bearerToken = bearerToken)) {
                     is RaniFlyBackendClient.BackendApiResult.Success -> r.data
                     is RaniFlyBackendClient.BackendApiResult.Failure -> "REMOTE_UNAVAILABLE (${r.message})"
                 }
@@ -9097,11 +9098,12 @@ class RaniViewModel(application: Application) : AndroidViewModel(application) {
                 // Non-fatal; keep existing local snapshot.
             }
 
+            val bearerToken = com.example.auth.RaniSsoSessionStore.loadSession(appContext)?.jwtToken
             coroutineScope {
                 val healthDeferred = async { RaniFlyBackendClient.checkHealth(bigRaniUrl) }
-                val enginesDeferred = async { RaniFlyBackendClient.fetchRemoteEnginesSnapshot(bigRaniUrl) }
-                val memoryDeferred = async { RaniFlyBackendClient.fetchRemoteMemorySnapshot(bigRaniUrl) }
-                val teamDeferred = async { RaniFlyBackendClient.fetchRemoteTeamTalkSnapshot(bigRaniUrl) }
+                val enginesDeferred = async { RaniFlyBackendClient.fetchRemoteEnginesSnapshot(bigRaniUrl, bearerToken = bearerToken) }
+                val memoryDeferred = async { RaniFlyBackendClient.fetchRemoteMemorySnapshot(bigRaniUrl, bearerToken = bearerToken) }
+                val teamDeferred = async { RaniFlyBackendClient.fetchRemoteTeamTalkSnapshot(bigRaniUrl, bearerToken = bearerToken) }
 
                 val healthRes = healthDeferred.await()
                 val enginesRes = enginesDeferred.await()

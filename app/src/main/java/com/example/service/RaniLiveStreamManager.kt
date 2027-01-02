@@ -22,11 +22,16 @@ import androidx.core.content.ContextCompat
 import com.example.ai.QuotaErrorParser
 import com.example.ai.QuotaRetryInfo
 import com.example.data.RaniLanguage
+import com.example.auth.AppCheckDiagnostics
 import com.example.network.LiveNetworkConfig
 import com.example.network.RaniNetworkMonitor
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.LiveGenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.tasks.await
 import com.google.firebase.ai.type.AudioTranscriptionConfig
 import com.google.firebase.ai.type.ContextWindowCompressionConfig
 import com.google.firebase.ai.type.FunctionCallPart
@@ -1080,6 +1085,7 @@ class RaniLiveStreamManager(
                                 fastFallbackReconnect = true
                                 shouldReconnect = true
                             } else if (quickDisconnectCount >= MAX_QUICK_DISCONNECTS) {
+                                val authDiag = collectLiveAuthDiagnostic()
                                 val diag = LiveNetworkConfig.buildLiveSessionDiagnostic(
                                     modelName = modelName,
                                     attempt = attempt,
@@ -1087,7 +1093,7 @@ class RaniLiveStreamManager(
                                     elapsedMs = sessionDurationMs,
                                     outgoingAudioChunks = outChunks,
                                     incomingAudioChunks = inChunks,
-                                    rawError = "Channel was closed by the server immediately after connect"
+                                    rawError = "Channel was closed by the server immediately after connect | $authDiag"
                                 )
                                 failLiveStreamFatal(diag, "SESSION_CLOSED_IMMEDIATELY")
                                 break
@@ -1147,6 +1153,13 @@ class RaniLiveStreamManager(
                             append(" | Cause: ").append(causeMsg)
                         }
                     }
+                    val isClosedChannel = LiveNetworkConfig.isServerClosedChannelError(rawMsg)
+                    val authDiag = if (isClosedChannel && outChunks == 0L && inChunks == 0L) {
+                        collectLiveAuthDiagnostic()
+                    } else {
+                        null
+                    }
+                    val enrichedRawMsg = if (!authDiag.isNullOrBlank()) "$rawMsg | $authDiag" else rawMsg
                     val diagnostic = LiveNetworkConfig.buildLiveSessionDiagnostic(
                         modelName = modelName,
                         attempt = attempt,
@@ -1154,16 +1167,21 @@ class RaniLiveStreamManager(
                         elapsedMs = elapsedMs,
                         outgoingAudioChunks = outChunks,
                         incomingAudioChunks = inChunks,
-                        rawError = rawMsg
+                        rawError = enrichedRawMsg
                     )
                     _lastCloseDiagnostic.value = diagnostic
                     Log.e(TAG, "Live stream session error: $diagnostic", e)
-                    networkMonitor.recordSessionEvent("SESSION_ERROR", diagnostic.take(220))
+                    networkMonitor.recordSessionEvent("SESSION_ERROR", diagnostic.take(240))
 
                     val quota = QuotaErrorParser.parse(e)
-                    val isClosedChannel = LiveNetworkConfig.isServerClosedChannelError(rawMsg)
+                    val appCheckFailed = authDiag?.contains("appCheckToken=ERROR", ignoreCase = true) == true ||
+                        authDiag?.contains("App attestation failed", ignoreCase = true) == true
                     if (quota.isQuotaError) {
                         handleQuotaInterruption(quota)
+                        break
+                    } else if (appCheckFailed) {
+                        // Stop retrying blindly when Firebase App Check itself failed attestation on this project/build.
+                        failLiveStreamFatal(diagnostic, "APP_CHECK_FAILED")
                         break
                     } else if (!useMinimalLiveConfig && (
                             isClosedChannel ||
@@ -1205,7 +1223,7 @@ class RaniLiveStreamManager(
                         )
                         break
                     } else {
-                        _lastError.value = "$rawMsg (retrying ${attempt + 1}/$MAX_TRANSIENT_RECONNECT_ATTEMPTS on $modelName…)"
+                        _lastError.value = "$enrichedRawMsg (retrying ${attempt + 1}/$MAX_TRANSIENT_RECONNECT_ATTEMPTS on $modelName…)"
                         shouldReconnect = desiredActive && myGen == sessionGeneration
                     }
                 } finally {
@@ -1233,6 +1251,37 @@ class RaniLiveStreamManager(
                 }
             }
         }
+    }
+
+    /**
+     * Collects non-secret runtime diagnostics (Firebase projectId, App Check token status,
+     * and Firebase Auth presence) so immediate WebSocket closes expose the true cause.
+     * Never logs or returns raw tokens, keys, emails, or UIDs.
+     */
+    private suspend fun collectLiveAuthDiagnostic(): String {
+        val initSummary = AppCheckDiagnostics.formatSummary()
+        val projectId = runCatching {
+            FirebaseApp.getInstance().options.projectId.orEmpty()
+        }.getOrDefault("unknown").ifBlank { "unknown" }
+        val appCheckState = try {
+            val result = withTimeoutOrNull(2_500L) {
+                FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
+            }
+            when {
+                result == null -> "TIMEOUT"
+                result.token.isNotBlank() -> "OK"
+                else -> "EMPTY"
+            }
+        } catch (e: Exception) {
+            val msg = (e.localizedMessage ?: e.message ?: e.javaClass.simpleName)
+                .replace(Regex("[A-Za-z0-9_-]{32,}"), "[redacted]")
+                .take(120)
+            "ERROR($msg)"
+        }
+        val authState = runCatching {
+            if (FirebaseAuth.getInstance().currentUser != null) "signed_in" else "signed_out"
+        }.getOrDefault("unknown")
+        return "firebaseProject=$projectId, appCheckToken=$appCheckState, auth=$authState, $initSummary"
     }
 
     private fun createLiveModel(

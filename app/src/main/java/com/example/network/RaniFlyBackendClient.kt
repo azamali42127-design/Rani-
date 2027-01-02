@@ -431,10 +431,25 @@ object RaniFlyBackendClient {
             return BackendApiResult.Failure("No active session token to verify.")
         }
         return when (val resp = executeJsonRequest("GET", baseUrl, PATH_SESSION_VERIFY, null, cleanToken, timeoutMs)) {
-            is BackendApiResult.Failure -> resp
             is BackendApiResult.Success -> {
                 val valid = resp.data.optBoolean("valid", resp.data.optBoolean("authenticated", true))
                 BackendApiResult.Success(valid, resp.httpCode, resp.latencyMs)
+            }
+            is BackendApiResult.Failure -> {
+                // Live Railway v2.0.9 verifies sessions via GET /api/auth/me instead of /api/auth/session/verify
+                if (resp.httpCode == 404) {
+                    when (val meResp = executeJsonRequest("GET", baseUrl, PATH_AUTH_ME, null, cleanToken, timeoutMs)) {
+                        is BackendApiResult.Success -> {
+                            val hasUser = meResp.data.optJSONObject("user") != null ||
+                                meResp.data.optBoolean("ok", false) ||
+                                meResp.data.optBoolean("authenticated", false)
+                            BackendApiResult.Success(hasUser, meResp.httpCode, meResp.latencyMs)
+                        }
+                        is BackendApiResult.Failure -> meResp
+                    }
+                } else {
+                    resp
+                }
             }
         }
     }
@@ -1091,49 +1106,53 @@ object RaniFlyBackendClient {
     ): BackendApiResult<String> = withContext(Dispatchers.IO) {
         val cleanBase = validateHttpsBaseUrl(baseUrl)
             ?: return@withContext BackendApiResult.Failure("Invalid HTTPS backend URL.")
-        val started = System.currentTimeMillis()
-        var conn: HttpURLConnection? = null
-        try {
-            val url = URL("$cleanBase/api/memory/status")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
-                readTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("X-Rani-Client", "chhoti-rani-android")
-                if (!bearerToken.isNullOrBlank()) {
-                    setRequestProperty("Authorization", "Bearer ${bearerToken.trim()}")
-                }
-            }
-            val code = conn.responseCode
-            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let { readBounded(it, 4096) }.orEmpty()
-            val trimmed = body.trim()
-            if (code in 200..299 && trimmed.startsWith("{")) {
-                val json = JSONObject(trimmed)
-                if (json.has("storageDriver") && json.has("overall")) {
-                    val driver = json.optString("storageDriver", "unknown")
-                    val overall = json.optString("overall", "UNKNOWN")
-                    return@withContext BackendApiResult.Success("REMOTE_${overall}_($driver)", code, latency)
-                }
-            }
-            BackendApiResult.Failure(
-                message = if (code == 200) "NON_JSON_OR_OLD_DEPLOY" else "HTTP $code",
-                httpCode = code,
-                latencyMs = latency
+        val primary = getJsonEndpoint(
+            baseUrl = cleanBase,
+            path = "/api/memory/status",
+            timeoutMs = timeoutMs,
+            maxChars = 8192,
+            bearerToken = bearerToken,
+            parser = ::parseRemoteMemorySnapshotJson
+        )
+        if (primary is BackendApiResult.Success) {
+            return@withContext BackendApiResult.Success(
+                "REMOTE_${primary.data.overall}_(${primary.data.storageDriver})",
+                primary.httpCode,
+                primary.latencyMs
             )
-        } catch (e: Exception) {
-            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-            BackendApiResult.Failure(
-                message = e.localizedMessage?.take(120) ?: "Unreachable",
-                httpCode = 0,
-                latencyMs = latency,
-                isNetworkOrTimeout = true
-            )
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
         }
+        val primaryFail = primary as BackendApiResult.Failure
+        if (primaryFail.httpCode == 404) {
+            // Live Railway v2.0.9 serves collective memory health at /api/mastermind/collective/status
+            val v2 = getJsonEndpoint(
+                baseUrl = cleanBase,
+                path = PATH_MASTERMIND_COLLECTIVE_STATUS,
+                timeoutMs = timeoutMs,
+                maxChars = 16384,
+                bearerToken = bearerToken,
+                parser = ::parseRemoteMemorySnapshotJson
+            )
+            if (v2 is BackendApiResult.Success) {
+                return@withContext BackendApiResult.Success(
+                    "REMOTE_${v2.data.overall}_(${v2.data.storageDriver})",
+                    v2.httpCode,
+                    v2.latencyMs
+                )
+            }
+            val v2Fail = v2 as BackendApiResult.Failure
+            return@withContext BackendApiResult.Failure(
+                message = v2Fail.message,
+                httpCode = v2Fail.httpCode,
+                latencyMs = v2Fail.latencyMs,
+                isNetworkOrTimeout = v2Fail.isNetworkOrTimeout
+            )
+        }
+        BackendApiResult.Failure(
+            message = primaryFail.message,
+            httpCode = primaryFail.httpCode,
+            latencyMs = primaryFail.latencyMs,
+            isNetworkOrTimeout = primaryFail.isNetworkOrTimeout
+        )
     }
 
     data class RemoteMemorySnapshot(
@@ -1188,21 +1207,78 @@ object RaniFlyBackendClient {
         if (!trimmed.startsWith("{")) return null
         return try {
             val json = JSONObject(trimmed)
-            if (!json.has("storageDriver") || !json.has("overall")) return null
-            val counts = json.optJSONObject("counts")
-            RemoteMemorySnapshot(
-                overall = json.optString("overall", "UNKNOWN"),
-                storageDriver = json.optString("storageDriver", "unknown"),
-                persistent = json.optBoolean("persistent", false),
-                ltmActive = counts?.optInt("ltmActive", 0) ?: 0,
-                ltmPending = counts?.optInt("ltmPending", 0) ?: 0,
-                turns = counts?.optInt("turns", 0) ?: 0,
-                contexts = counts?.optInt("contexts", 0) ?: 0,
-                reflections = counts?.optInt("reflections", 0) ?: 0,
-                openConflicts = counts?.optInt("openConflicts", 0) ?: 0,
-                orchestrations = counts?.optInt("orchestrations", 0) ?: 0,
-                timestamp = json.optString("timestamp", "")
-            )
+            // Legacy schema: /api/memory/status
+            if (json.has("storageDriver") && json.has("overall")) {
+                val counts = json.optJSONObject("counts")
+                return RemoteMemorySnapshot(
+                    overall = json.optString("overall", "UNKNOWN"),
+                    storageDriver = json.optString("storageDriver", "unknown"),
+                    persistent = json.optBoolean("persistent", false),
+                    ltmActive = counts?.optInt("ltmActive", 0) ?: 0,
+                    ltmPending = counts?.optInt("ltmPending", 0) ?: 0,
+                    turns = counts?.optInt("turns", 0) ?: 0,
+                    contexts = counts?.optInt("contexts", 0) ?: 0,
+                    reflections = counts?.optInt("reflections", 0) ?: 0,
+                    openConflicts = counts?.optInt("openConflicts", 0) ?: 0,
+                    orchestrations = counts?.optInt("orchestrations", 0) ?: 0,
+                    timestamp = json.optString("timestamp", "")
+                )
+            }
+            // Live Railway v2.0.9 schema: /api/mastermind/collective/status
+            val layers = json.optJSONArray("layers")
+            val storage = json.optJSONObject("storage")
+            val pipeline = json.optJSONObject("pipeline")
+            if (layers != null || storage != null || pipeline != null) {
+                var ltmActive = 0
+                var ltmPending = 0
+                var turns = 0
+                var contexts = 0
+                var reflections = 0
+                var openConflicts = 0
+                if (layers != null) {
+                    for (i in 0 until layers.length()) {
+                        val layer = layers.optJSONObject(i) ?: continue
+                        val m = layer.optJSONObject("metrics") ?: continue
+                        when (layer.optString("id", "")) {
+                            "long_term" -> {
+                                ltmActive = m.optInt("approvedMemories", m.optInt("totalMemories", 0))
+                                val total = m.optInt("totalMemories", ltmActive)
+                                ltmPending = (total - ltmActive).coerceAtLeast(0)
+                                openConflicts = m.optInt("unresolvedConflicts", 0)
+                            }
+                            "conversational" -> turns = m.optInt("totalTurns", 0)
+                            "contextual" -> contexts = m.optInt("constraintsCount", 0)
+                            "reasoning_reflection", "reasoning" -> reflections = m.optInt("reflectionsCount", m.optInt("verifiedLessons", 0))
+                        }
+                    }
+                }
+                val driver = when {
+                    storage?.optBoolean("cloudFirestoreConnected", false) == true -> "firestore"
+                    storage?.optBoolean("backupReady", false) == true -> "server_local_json"
+                    !storage?.optString("mainDbFile", "").isNullOrBlank() -> "server_local_json"
+                    else -> "railway_v2"
+                }
+                val statusLabel = when (json.optString("status", "").lowercase()) {
+                    "done", "ok", "healthy", "active" -> "HEALTHY"
+                    "degraded", "partial" -> "DEGRADED"
+                    else -> json.optString("status", "UNKNOWN").uppercase()
+                }
+                return RemoteMemorySnapshot(
+                    overall = statusLabel,
+                    storageDriver = driver,
+                    persistent = storage?.optBoolean("backupReady", false) == true ||
+                        storage?.optBoolean("cloudFirestoreConnected", false) == true,
+                    ltmActive = ltmActive,
+                    ltmPending = ltmPending,
+                    turns = turns,
+                    contexts = contexts,
+                    reflections = reflections,
+                    openConflicts = openConflicts,
+                    orchestrations = pipeline?.optInt("runsCount", 0) ?: 0,
+                    timestamp = json.optString("checkedAt", json.optString("timestamp", ""))
+                )
+            }
+            null
         } catch (_: Exception) {
             null
         }
@@ -1219,32 +1295,46 @@ object RaniFlyBackendClient {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id", "").trim()
                     if (id.isEmpty()) continue
+                    val stateVal = o.optString("state", o.optString("status", "sleeping"))
+                    val runsVal = if (o.has("runs")) o.optInt("runs", 0) else o.optInt("wakeCount", 0)
+                    val summaryVal = o.optString("lastSummary", "").ifBlank {
+                        o.optString("lastError", "").takeIf { it.isNotBlank() && it != "null" }
+                            ?: o.optString("lastStatus", "")
+                    }
                     add(
                         RemoteEngineEntry(
                             id = id,
                             name = o.optString("name", id),
-                            state = o.optString("state", "sleeping"),
-                            runs = o.optInt("runs", 0),
-                            lastSummary = o.optString("lastSummary", "")
+                            state = stateVal,
+                            runs = runsVal,
+                            lastSummary = summaryVal
                         )
                     )
                 }
             }
             val activeArr = json.optJSONArray("activeEngines")
-            val active = buildList {
-                if (activeArr != null) {
+            val active = if (activeArr != null) {
+                buildList {
                     for (i in 0 until activeArr.length()) {
                         activeArr.optString(i, "").takeIf { it.isNotBlank() }?.let { add(it) }
                     }
                 }
+            } else {
+                engines.filter {
+                    it.state.equals("active", true) ||
+                        it.state.equals("running", true) ||
+                        it.state.equals("awake", true)
+                }.map { it.id }
             }
             val sleepingArr = json.optJSONArray("sleepingEngines")
-            val sleeping = buildList {
-                if (sleepingArr != null) {
+            val sleeping = if (sleepingArr != null) {
+                buildList {
                     for (i in 0 until sleepingArr.length()) {
                         sleepingArr.optString(i, "").takeIf { it.isNotBlank() }?.let { add(it) }
                     }
                 }
+            } else {
+                engines.filter { it.id !in active }.map { it.id }
             }
             RemoteEnginesSnapshot(
                 policy = json.optString("policy", "wake_only_needed_sleep_after_work"),
@@ -1263,30 +1353,65 @@ object RaniFlyBackendClient {
         if (!trimmed.startsWith("{")) return null
         return try {
             val json = JSONObject(trimmed)
-            if (!json.has("totalCount") && !json.has("countBadge")) return null
-            val msgArr = json.optJSONArray("messages")
+            // Legacy schema: /api/team-talk
+            if (json.has("totalCount") || json.has("countBadge")) {
+                val msgArr = json.optJSONArray("messages")
+                val msgs = buildList {
+                    if (msgArr != null) {
+                        for (i in 0 until minOf(msgArr.length(), 25)) {
+                            val o = msgArr.optJSONObject(i) ?: continue
+                            add(
+                                RemoteTeamTalkMessage(
+                                    id = o.optString("id", "btt_$i"),
+                                    fromId = o.optString("fromId", "unknown"),
+                                    toId = o.optString("toId", "ALL"),
+                                    kind = o.optString("kind", "STATUS"),
+                                    text = o.optString("text", ""),
+                                    timestamp = o.optString("timestamp", "")
+                                )
+                            )
+                        }
+                    }
+                }
+                return RemoteTeamTalkSnapshot(
+                    countBadge = json.optString("countBadge", "0 of 0 running"),
+                    runningCount = json.optInt("runningCount", 0),
+                    totalCount = json.optInt("totalCount", 0),
+                    failedCount = json.optInt("failedCount", 0),
+                    messages = msgs
+                )
+            }
+            // Live Railway v2.0.9 schema: /api/command-centre/status
+            val teamArr = json.optJSONArray("fiveCoreTeam") ?: return null
+            var running = 0
+            var failed = 0
             val msgs = buildList {
-                if (msgArr != null) {
-                    for (i in 0 until minOf(msgArr.length(), 25)) {
-                        val o = msgArr.optJSONObject(i) ?: continue
+                for (i in 0 until teamArr.length()) {
+                    val o = teamArr.optJSONObject(i) ?: continue
+                    val state = o.optString("state", "sleeping").lowercase()
+                    if (state == "running" || state == "active" || state == "working") running += 1
+                    if (state == "error" || state == "failed") failed += 1
+                    val lastMsg = o.optString("lastMessage", "").takeIf { it.isNotBlank() && it != "null" }
+                    if (lastMsg != null) {
                         add(
                             RemoteTeamTalkMessage(
-                                id = o.optString("id", "btt_$i"),
-                                fromId = o.optString("fromId", "unknown"),
-                                toId = o.optString("toId", "ALL"),
-                                kind = o.optString("kind", "STATUS"),
-                                text = o.optString("text", ""),
-                                timestamp = o.optString("timestamp", "")
+                                id = o.optString("id", "cc_$i"),
+                                fromId = o.optString("id", "unknown"),
+                                toId = "ALL",
+                                kind = o.optString("roleLabel", "STATUS").uppercase(),
+                                text = lastMsg,
+                                timestamp = o.optString("updatedAt", json.optString("checkedAt", ""))
                             )
                         )
                     }
                 }
             }
+            val total = teamArr.length()
             RemoteTeamTalkSnapshot(
-                countBadge = json.optString("countBadge", "0 of 0 running"),
-                runningCount = json.optInt("runningCount", 0),
-                totalCount = json.optInt("totalCount", 0),
-                failedCount = json.optInt("failedCount", 0),
+                countBadge = "$running of $total running",
+                runningCount = running,
+                totalCount = total,
+                failedCount = failed,
                 messages = msgs
             )
         } catch (_: Exception) {
@@ -1485,40 +1610,79 @@ object RaniFlyBackendClient {
         baseUrl: String,
         timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
         bearerToken: String? = null
-    ): BackendApiResult<RemoteMemorySnapshot> = getJsonEndpoint(
-        baseUrl = baseUrl,
-        path = "/api/memory/status",
-        timeoutMs = timeoutMs,
-        maxChars = 8192,
-        bearerToken = bearerToken,
-        parser = ::parseRemoteMemorySnapshotJson
-    )
+    ): BackendApiResult<RemoteMemorySnapshot> {
+        val primary = getJsonEndpoint(
+            baseUrl = baseUrl,
+            path = "/api/memory/status",
+            timeoutMs = timeoutMs,
+            maxChars = 8192,
+            bearerToken = bearerToken,
+            parser = ::parseRemoteMemorySnapshotJson
+        )
+        if (primary is BackendApiResult.Failure && primary.httpCode == 404) {
+            return getJsonEndpoint(
+                baseUrl = baseUrl,
+                path = PATH_MASTERMIND_COLLECTIVE_STATUS,
+                timeoutMs = timeoutMs,
+                maxChars = 16384,
+                bearerToken = bearerToken,
+                parser = ::parseRemoteMemorySnapshotJson
+            )
+        }
+        return primary
+    }
 
     suspend fun fetchRemoteEnginesSnapshot(
         baseUrl: String,
         timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
         bearerToken: String? = null
-    ): BackendApiResult<RemoteEnginesSnapshot> = getJsonEndpoint(
-        baseUrl = baseUrl,
-        path = PATH_ENGINES_STATUS,
-        timeoutMs = timeoutMs,
-        maxChars = 24576,
-        bearerToken = bearerToken,
-        parser = ::parseRemoteEnginesSnapshotJson
-    )
+    ): BackendApiResult<RemoteEnginesSnapshot> {
+        val primary = getJsonEndpoint(
+            baseUrl = baseUrl,
+            path = PATH_ENGINES_STATUS,
+            timeoutMs = timeoutMs,
+            maxChars = 24576,
+            bearerToken = bearerToken,
+            parser = ::parseRemoteEnginesSnapshotJson
+        )
+        if (primary is BackendApiResult.Failure && primary.httpCode == 404) {
+            return getJsonEndpoint(
+                baseUrl = baseUrl,
+                path = PATH_MASTERMIND_REGISTRY,
+                timeoutMs = timeoutMs,
+                maxChars = 24576,
+                bearerToken = bearerToken,
+                parser = ::parseRemoteEnginesSnapshotJson
+            )
+        }
+        return primary
+    }
 
     suspend fun fetchRemoteTeamTalkSnapshot(
         baseUrl: String,
         timeoutMs: Int = DEFAULT_FAILOVER_TIMEOUT_MS,
         bearerToken: String? = null
-    ): BackendApiResult<RemoteTeamTalkSnapshot> = getJsonEndpoint(
-        baseUrl = baseUrl,
-        path = "/api/team-talk",
-        timeoutMs = timeoutMs,
-        maxChars = 16384,
-        bearerToken = bearerToken,
-        parser = ::parseRemoteTeamTalkSnapshotJson
-    )
+    ): BackendApiResult<RemoteTeamTalkSnapshot> {
+        val primary = getJsonEndpoint(
+            baseUrl = baseUrl,
+            path = "/api/team-talk",
+            timeoutMs = timeoutMs,
+            maxChars = 16384,
+            bearerToken = bearerToken,
+            parser = ::parseRemoteTeamTalkSnapshotJson
+        )
+        if (primary is BackendApiResult.Failure && primary.httpCode == 404) {
+            return getJsonEndpoint(
+                baseUrl = baseUrl,
+                path = PATH_COMMAND_CENTRE_STATUS,
+                timeoutMs = timeoutMs,
+                maxChars = 16384,
+                bearerToken = bearerToken,
+                parser = ::parseRemoteTeamTalkSnapshotJson
+            )
+        }
+        return primary
+    }
 
     suspend fun fetchPublicConfig(
         baseUrl: String = DEFAULT_BACKEND_BASE_URL,

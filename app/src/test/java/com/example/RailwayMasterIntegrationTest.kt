@@ -351,6 +351,106 @@ class RailwayMasterIntegrationTest {
             com.example.auth.RaniAuthManager.resolveFirebaseActionCodeUrl("")
         )
     }
+
+    @Test
+    fun liveV209CollectiveMemoryEnginesAndCommandCentreParsersMatchProductionJson() {
+        val collectiveJson = """
+            {
+              "checkedAt":"2027-01-02T05:31:32.454Z",
+              "status":"done",
+              "storage":{"mainDbFile":".data/rani_db.json","backupReady":true,"cloudFirestoreConnected":false},
+              "pipeline":{"runsCount":8,"synchronized":true},
+              "layers":[
+                {"id":"long_term","metrics":{"totalMemories":5,"approvedMemories":3,"unresolvedConflicts":1}},
+                {"id":"conversational","metrics":{"totalTurns":12}},
+                {"id":"contextual","metrics":{"constraintsCount":3}},
+                {"id":"reasoning_reflection","metrics":{"verifiedLessons":4,"totalLessons":6}}
+              ]
+            }
+        """.trimIndent()
+        val mem = RaniFlyBackendClient.parseRemoteMemorySnapshotJson(collectiveJson)
+        assertNotNull(mem)
+        assertEquals("HEALTHY", mem?.overall)
+        assertEquals("server_local_json", mem?.storageDriver)
+        assertTrue(mem?.persistent == true)
+        assertEquals(3, mem?.ltmActive)
+        assertEquals(2, mem?.ltmPending)
+        assertEquals(1, mem?.openConflicts)
+        assertEquals(12, mem?.turns)
+        assertEquals(3, mem?.contexts)
+        assertEquals(4, mem?.reflections)
+        assertEquals(8, mem?.orchestrations)
+        assertEquals("2027-01-02T05:31:32.454Z", mem?.timestamp)
+
+        val registryJson = """
+            {
+              "counts":{"total":36,"active":4,"idle":0,"sleeping":32},
+              "engines":[
+                {"id":"security","name":"Security Manager","state":"active","lastStatus":"done","lastError":null,"wakeCount":2},
+                {"id":"voice","name":"Voice Engine","state":"sleeping","lastStatus":"done","lastError":"timeout_err","wakeCount":5}
+              ]
+            }
+        """.trimIndent()
+        val reg = RaniFlyBackendClient.parseRemoteEnginesSnapshotJson(registryJson)
+        assertNotNull(reg)
+        assertEquals(2, reg?.totalEngines)
+        assertEquals(listOf("security"), reg?.activeEngines)
+        assertEquals(listOf("voice"), reg?.sleepingEngines)
+        assertEquals(2, reg?.engines?.first { it.id == "security" }?.runs)
+        assertEquals("done", reg?.engines?.first { it.id == "security" }?.lastSummary)
+        assertEquals("timeout_err", reg?.engines?.first { it.id == "voice" }?.lastSummary)
+
+        val commandCentreJson = """
+            {
+              "checkedAt":"2027-01-02T05:31:22.901Z",
+              "version":"2.0.9",
+              "fiveCoreTeam":[
+                {"id":"listening","roleLabel":"Heard","state":"sleeping","lastMessage":null,"updatedAt":null},
+                {"id":"command","roleLabel":"Working","state":"active","lastMessage":"Checking server","updatedAt":"2027-01-02T05:31:20.000Z"}
+              ]
+            }
+        """.trimIndent()
+        val team = RaniFlyBackendClient.parseRemoteTeamTalkSnapshotJson(commandCentreJson)
+        assertNotNull(team)
+        assertEquals("1 of 2 running", team?.countBadge)
+        assertEquals(1, team?.runningCount)
+        assertEquals(2, team?.totalCount)
+        assertEquals(0, team?.failedCount)
+        assertEquals(1, team?.messages?.size)
+        assertEquals("command", team?.messages?.first()?.fromId)
+        assertEquals("WORKING", team?.messages?.first()?.kind)
+        assertEquals("Checking server", team?.messages?.first()?.text)
+    }
+
+    @Test
+    fun appCheckDiagnosticsSummaryIncludesModeProjectWithoutLeakingSecrets() {
+        val original = com.example.auth.AppCheckDiagnostics.status
+        try {
+            com.example.auth.AppCheckDiagnostics.status = com.example.auth.AppCheckInitStatus(
+                mode = "DEBUG",
+                projectId = "secret-quest-jv85f",
+                hasIntentDebugSecret = false,
+                initError = null
+            )
+            val summary = com.example.auth.AppCheckDiagnostics.formatSummary()
+            assertEquals(
+                "project=secret-quest-jv85f, appCheckMode=DEBUG, intentDebugSecret=false",
+                summary
+            )
+            com.example.auth.AppCheckDiagnostics.status = com.example.auth.AppCheckInitStatus(
+                mode = "MISSING_SITE_KEY",
+                projectId = "",
+                hasIntentDebugSecret = false,
+                initError = "recaptcha_site_key is blank"
+            )
+            assertEquals(
+                "project=unknown, appCheckMode=MISSING_SITE_KEY, intentDebugSecret=false, initError=recaptcha_site_key is blank",
+                com.example.auth.AppCheckDiagnostics.formatSummary()
+            )
+        } finally {
+            com.example.auth.AppCheckDiagnostics.status = original
+        }
+    }
 }
 
 
